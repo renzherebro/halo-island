@@ -1,4 +1,5 @@
 //! Windows media session (SMTC) integration on a background thread.
+use crate::select::{choose, Candidate};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,51 +26,143 @@ pub struct Track {
     rate: f64,
     at: Instant,
     pub art: Option<Arc<Vec<u8>>>,
+    /// Windows app id of the session being shown.
+    pub app: String,
 }
 
 impl Track {
     /// Position now, extrapolated from the last report while playing.
     pub fn position(&self) -> f64 {
-        let run = if self.playing { self.at.elapsed().as_secs_f64() * self.rate } else { 0.0 };
+        let run = if self.playing {
+            self.at.elapsed().as_secs_f64() * self.rate
+        } else {
+            0.0
+        };
         (self.position + run).clamp(0.0, self.duration.max(0.0))
     }
 }
 
-pub enum Command { Toggle, Next, Previous, Seek(f64) }
+pub enum Command {
+    Toggle,
+    Next,
+    Previous,
+    Seek(f64),
+    Prefer(String),
+}
 
-pub struct Media { shared: Arc<Mutex<Option<Track>>>, tx: Sender<Command> }
+#[derive(Default, Clone)]
+pub struct Playing {
+    pub track: Option<Track>,
+    /// Apps that currently offer a media session, for the manual choice.
+    pub apps: Vec<String>,
+}
+
+pub struct Media {
+    shared: Arc<Mutex<Playing>>,
+    tx: Sender<Command>,
+}
 
 impl Media {
-    pub fn start() -> Media {
-        let shared = Arc::new(Mutex::new(None));
+    /// Returns at once; Windows media discovery happens on the new thread.
+    pub fn start(preferred: String) -> Media {
+        let shared = Arc::new(Mutex::new(Playing::default()));
         let (tx, rx) = channel::<Command>();
         let out = shared.clone();
         std::thread::spawn(move || unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            let mut manager = None;
+            let mut manager: Option<Manager> = None;
             let mut art = ArtCache::default();
+            let mut preferred = preferred;
+            let mut current: Option<(String, String)> = None;
+            let mut session: Option<Session> = None;
+            let mut missed = 0;
+            let mut wait = Duration::ZERO;
             loop {
-                let command = match rx.recv_timeout(Duration::from_millis(400)) {
+                let command = match rx.recv_timeout(wait) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
+                wait = Duration::from_millis(400);
                 if manager.is_none() {
                     manager = Manager::RequestAsync().and_then(|op| op.get()).ok();
                 }
-                let session = manager.as_ref().and_then(|m: &Manager| m.GetCurrentSession().ok());
-                if let (Some(s), Some(c)) = (&session, command) {
-                    let _ = run(s, c);
-                    std::thread::sleep(Duration::from_millis(120));
+                match command {
+                    Some(Command::Prefer(app)) => preferred = app,
+                    // Buttons act on the session shown on screen, not on Windows' "current" one.
+                    Some(c) => {
+                        if let Some(s) = &session {
+                            let _ = run(s, c);
+                            std::thread::sleep(Duration::from_millis(120));
+                        }
+                    }
+                    None => {}
                 }
+                let found = manager.as_ref().map(sessions).unwrap_or_default();
+                let list: Vec<Candidate> = found.iter().map(|f| f.1.clone()).collect();
+                let held = current.as_ref().map(|c| (c.0.as_str(), c.1.as_str()));
+                session = choose(&list, held, &preferred).map(|i| found[i].0.clone());
+                let mut apps: Vec<String> = list.iter().map(|c| c.app.clone()).collect();
+                apps.sort();
+                apps.dedup();
                 let track = session.as_ref().and_then(|s| read(s, &mut art).ok());
-                if let Ok(mut slot) = out.lock() { *slot = track; }
+                if let Ok(mut slot) = out.lock() {
+                    slot.apps = apps;
+                    match track {
+                        Some(t) => {
+                            current = Some((t.app.clone(), t.title.clone()));
+                            slot.track = Some(t);
+                            missed = 0;
+                        }
+                        // Players blank their details for a moment between songs.
+                        None => {
+                            missed += 1;
+                            if missed > 3 {
+                                slot.track = None;
+                                current = None;
+                            }
+                        }
+                    }
+                }
             }
         });
         Media { shared, tx }
     }
-    pub fn track(&self) -> Option<Track> { self.shared.lock().ok().and_then(|t| t.clone()) }
-    pub fn send(&self, c: Command) { let _ = self.tx.send(c); }
+    pub fn playing(&self) -> Playing {
+        self.shared.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+    pub fn send(&self, c: Command) {
+        let _ = self.tx.send(c);
+    }
+}
+
+fn sessions(manager: &Manager) -> Vec<(Session, Candidate)> {
+    let Ok(all) = manager.GetSessions() else {
+        return Vec::new();
+    };
+    all.into_iter()
+        .filter_map(|s| {
+            let info = s.GetPlaybackInfo().ok()?;
+            let props = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+            let line = s.GetTimelineProperties().ok()?;
+            let candidate = Candidate {
+                app: s.SourceAppUserModelId().ok()?.to_string(),
+                title: props.Title().map(|v| v.to_string()).unwrap_or_default(),
+                artist: props.Artist().map(|v| v.to_string()).unwrap_or_default(),
+                album: props
+                    .AlbumTitle()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                playing: info.PlaybackStatus().is_ok_and(|v| v == Status::Playing),
+                duration: line.EndTime().map(|v| v.Duration).unwrap_or(0).max(0) as f64 / TICKS,
+                music_type: info
+                    .PlaybackType()
+                    .and_then(|v| v.Value())
+                    .is_ok_and(|v| v == windows::Media::MediaPlaybackType::Music),
+            };
+            Some((s, candidate))
+        })
+        .collect()
 }
 
 fn run(s: &Session, c: Command) -> windows::core::Result<()> {
@@ -77,16 +170,22 @@ fn run(s: &Session, c: Command) -> windows::core::Result<()> {
         Command::Toggle => s.TryTogglePlayPauseAsync()?.get()?,
         Command::Next => s.TrySkipNextAsync()?.get()?,
         Command::Previous => s.TrySkipPreviousAsync()?.get()?,
+        Command::Prefer(_) => true,
         Command::Seek(secs) => {
             let start = s.GetTimelineProperties()?.StartTime()?.Duration;
-            s.TryChangePlaybackPositionAsync(start + (secs * TICKS) as i64)?.get()?
+            s.TryChangePlaybackPositionAsync(start + (secs * TICKS) as i64)?
+                .get()?
         }
     };
     Ok(())
 }
 
 #[derive(Default)]
-struct ArtCache { key: String, pixels: Option<Arc<Vec<u8>>>, reads: u32 }
+struct ArtCache {
+    key: String,
+    pixels: Option<Arc<Vec<u8>>>,
+    reads: u32,
+}
 
 fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
     let props = s.TryGetMediaPropertiesAsync()?.get()?;
@@ -96,10 +195,18 @@ fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
     // Players often publish the new cover a moment after the new title, so
     // re-read it a few times after each change.
     let key = format!("{title}\u{1}{artist}");
-    if key != cache.key { *cache = ArtCache { key, pixels: None, reads: 0 }; }
+    if key != cache.key {
+        *cache = ArtCache {
+            key,
+            pixels: None,
+            reads: 0,
+        };
+    }
     if cache.reads < 12 {
-        if matches!(cache.reads, 0 | 3 | 7 | 11) {
-            if let Ok(p) = artwork(&props) { cache.pixels = Some(Arc::new(p)); }
+        if matches!(cache.reads, 1 | 3 | 7 | 11) {
+            if let Ok(p) = artwork(&props) {
+                cache.pixels = Some(Arc::new(p));
+            }
         }
         cache.reads += 1;
     }
@@ -107,35 +214,69 @@ fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
     let info = s.GetPlaybackInfo()?;
     let playing = info.PlaybackStatus()? == Status::Playing;
     let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
-    let can_seek = info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false);
+    let can_seek = info
+        .Controls()
+        .and_then(|c| c.IsPlaybackPositionEnabled())
+        .unwrap_or(false);
     let line = s.GetTimelineProperties()?;
     let start = line.StartTime()?.Duration;
     let duration = (line.EndTime()?.Duration - start).max(0) as f64 / TICKS;
     let mut position = (line.Position()?.Duration - start).max(0) as f64 / TICKS;
     let updated = line.LastUpdatedTime()?.UniversalTime;
     if playing && updated > 0 {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
         let now = (now.as_nanos() / 100) as i64 + UNIX_OFFSET;
         let age = (now - updated) as f64 / TICKS;
-        if age > 0.0 && age < 86_400.0 { position += age * rate; }
+        if age > 0.0 && age < 86_400.0 {
+            position += age * rate;
+        }
     }
-    Ok(Track { title, artist, playing, can_seek, duration, position, rate, at: Instant::now(), art: cache.pixels.clone() })
+    Ok(Track {
+        title,
+        artist,
+        playing,
+        can_seek,
+        duration,
+        position,
+        rate,
+        at: Instant::now(),
+        art: cache.pixels.clone(),
+        app: s.SourceAppUserModelId()?.to_string(),
+    })
 }
 
-fn artwork(props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties) -> windows::core::Result<Vec<u8>> {
+fn artwork(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> windows::core::Result<Vec<u8>> {
     let stream = props.Thumbnail()?.OpenReadAsync()?.get()?;
     let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
     let (w, h) = (decoder.PixelWidth()?.max(1), decoder.PixelHeight()?.max(1));
     // Scale so the short side fills the square, then crop the centre.
     let scale = ART as f64 / w.min(h) as f64;
-    let (sw, sh) = (((w as f64 * scale).round() as u32).max(ART as u32), ((h as f64 * scale).round() as u32).max(ART as u32));
+    let (sw, sh) = (
+        ((w as f64 * scale).round() as u32).max(ART as u32),
+        ((h as f64 * scale).round() as u32).max(ART as u32),
+    );
     let t = BitmapTransform::new()?;
     t.SetScaledWidth(sw)?;
     t.SetScaledHeight(sh)?;
     t.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-    t.SetBounds(BitmapBounds { X: (sw - ART as u32) / 2, Y: (sh - ART as u32) / 2, Width: ART as u32, Height: ART as u32 })?;
-    let data = decoder.GetPixelDataTransformedAsync(
-        BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, &t,
-        ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?.get()?;
+    t.SetBounds(BitmapBounds {
+        X: (sw - ART as u32) / 2,
+        Y: (sh - ART as u32) / 2,
+        Width: ART as u32,
+        Height: ART as u32,
+    })?;
+    let data = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &t,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )?
+        .get()?;
     Ok(data.DetachPixelData()?.to_vec())
 }

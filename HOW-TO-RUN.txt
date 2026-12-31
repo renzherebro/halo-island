@@ -1,26 +1,33 @@
-HALO ISLAND 0.2 - local test build (Windows 10 / 11, 64-bit)
-
-BUILD ON GITHUB (no tools needed on your PC)
-1. Create a PRIVATE repository on github.com.
-2. Upload everything in this folder, including the hidden .github and .cargo folders.
-   (GitHub Desktop is the easiest way to keep hidden folders.)
-3. Open the Actions tab > "Build Halo Island" and wait for the green tick.
-4. Open that run and download the "halo-island" artifact. Unzip and run the .exe.
+HALO ISLAND 0.4 - local test build (Windows 10 / 11, 64-bit)
 
 BUILD ON YOUR PC
-Install Rust from https://rustup.rs (accept the C++ Build Tools), then run run.bat.
+1. Install Rust from https://rustup.rs (accept the C++ Build Tools).
+2. Unzip this folder somewhere permanent, then double-click build-release.bat.
+3. Run target\release\halo-island.exe
 
 USING IT
-Move the mouse to the top centre of the main screen: the island slides down.
-Click it to open the full panel. Click anywhere else to close it.
-Drag the progress, volume and brightness bars. Mouse wheel over the panel = volume
-(over the focus controls = minutes, over brightness = brightness).
-Right-click the island to quit. It hides while an app is fullscreen.
+Point at the top centre of the main screen, then click to open.
+Scroll to change page, or use the icons at the bottom. Click the date for Time & Date.
+Music: click the app name to choose which app to follow.
+Focus: click the ring to start or pause; scroll on it to change minutes.
+Goals: click "+ Add goal", type, press Enter (Esc cancels).
+Right-click the island to quit.
+Ctrl+Alt+Shift+D removes all software dimming.
+
+START WITH WINDOWS
+Settings page > Start with Windows. Turn it on after the folder is in its final place.
+If you move it later, run the program once from the new place.
+Windows itself may wait some seconds after sign-in before it starts startup apps.
 
 TEST CHECKLIST
-[ ] Hover, open, close feel smooth; clicks beside the island reach other apps
+[ ] Opens quickly; no console window; a second launch does nothing
+[ ] Start with Windows on: sign out and in. Off: it no longer starts
+[ ] After 70 s, open %APPDATA%\HaloIsland\performance.txt and keep the numbers
 [ ] Spotify / Chrome / Edge: cover, title, time, seek, previous, play, next
-[ ] Volume slider, mute, and keyboard volume keys show the indicator
-[ ] Brightness slider (laptop screen; many external monitors are unsupported)
-[ ] Focus: start, pause, resume, stop, completion sound (try 1 minute)
-[ ] Plug in the charger; open a fullscreen video or game
+[ ] Spotify + Discord desktop call: stays on Spotify
+[ ] Spotify + Discord call in Chrome, then in Edge: stays on Spotify
+[ ] Music in Chrome + Discord in Edge, and the reverse
+[ ] Volume and brightness sliders; external monitor without brightness control dims
+[ ] Dimming goes away over fullscreen video and after quitting
+[ ] Focus timer, goals (restart the app: they are still there)
+[ ] PC Stats against Task Manager
