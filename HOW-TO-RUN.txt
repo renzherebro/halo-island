@@ -1,0 +1,16 @@
+HALO ISLAND - local test build (Windows 10 / 11)
+
+1. Install Rust from https://rustup.rs
+   If it asks for Visual Studio C++ Build Tools, say yes and install them.
+2. Unzip this folder.
+3. Double-click run.bat  (first build can take a minute)
+
+The island appears at the top centre of your main screen.
+  Hover        open it
+  - / +        set focus minutes (mouse wheel also works)
+  Play circle  start the focus timer (square stops it)
+  Media keys   previous / play-pause / next
+  Right-click  quit
+It hides while an app is fullscreen. Plug in your charger to see the charge popup.
+
+After the first build, the program is at target\release\halo-island.exe
