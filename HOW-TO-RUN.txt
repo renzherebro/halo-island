@@ -1,16 +1,26 @@
-HALO ISLAND - local test build (Windows 10 / 11)
+HALO ISLAND 0.2 - local test build (Windows 10 / 11, 64-bit)
 
-1. Install Rust from https://rustup.rs
-   If it asks for Visual Studio C++ Build Tools, say yes and install them.
-2. Unzip this folder.
-3. Double-click run.bat  (first build can take a minute)
+BUILD ON GITHUB (no tools needed on your PC)
+1. Create a PRIVATE repository on github.com.
+2. Upload everything in this folder, including the hidden .github and .cargo folders.
+   (GitHub Desktop is the easiest way to keep hidden folders.)
+3. Open the Actions tab > "Build Halo Island" and wait for the green tick.
+4. Open that run and download the "halo-island" artifact. Unzip and run the .exe.
 
-The island appears at the top centre of your main screen.
-  Hover        open it
-  - / +        set focus minutes (mouse wheel also works)
-  Play circle  start the focus timer (square stops it)
-  Media keys   previous / play-pause / next
-  Right-click  quit
-It hides while an app is fullscreen. Plug in your charger to see the charge popup.
+BUILD ON YOUR PC
+Install Rust from https://rustup.rs (accept the C++ Build Tools), then run run.bat.
 
-After the first build, the program is at target\release\halo-island.exe
+USING IT
+Move the mouse to the top centre of the main screen: the island slides down.
+Click it to open the full panel. Click anywhere else to close it.
+Drag the progress, volume and brightness bars. Mouse wheel over the panel = volume
+(over the focus controls = minutes, over brightness = brightness).
+Right-click the island to quit. It hides while an app is fullscreen.
+
+TEST CHECKLIST
+[ ] Hover, open, close feel smooth; clicks beside the island reach other apps
+[ ] Spotify / Chrome / Edge: cover, title, time, seek, previous, play, next
+[ ] Volume slider, mute, and keyboard volume keys show the indicator
+[ ] Brightness slider (laptop screen; many external monitors are unsupported)
+[ ] Focus: start, pause, resume, stop, completion sound (try 1 minute)
+[ ] Plug in the charger; open a fullscreen video or game

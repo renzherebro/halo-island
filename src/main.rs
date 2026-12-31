@@ -1,203 +1,120 @@
-// Halo Island: a small "dynamic island" for Windows 10 and 11.
-// No external crates: plain Win32 calls, all drawing done in software.
+//! Halo Island: a small "dynamic island" for Windows 10 and 11.
 #![windows_subsystem = "windows"]
-#![allow(non_snake_case, clippy::upper_case_acronyms)]
+#![allow(clippy::too_many_arguments)]
 
+mod audio;
+mod brightness;
+mod draw;
+mod focus;
+mod media;
+mod system;
+mod ui;
+
+use draw::{sdf, wide, Canvas};
 use std::cell::RefCell;
-use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ui::{Hit, Notice, CANVAS_H, CANVAS_W};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-type H = isize;
-type WndProc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
+#[derive(Clone, Copy, PartialEq)]
+enum Mode { Hidden, Peek, Open }
 
-#[repr(C)] #[derive(Clone, Copy, Default)] struct POINT { x: i32, y: i32 }
-#[repr(C)] #[derive(Clone, Copy, Default)] struct SIZE { cx: i32, cy: i32 }
-#[repr(C)] #[derive(Clone, Copy, Default)] struct RECT { l: i32, t: i32, r: i32, b: i32 }
-#[repr(C)] #[derive(Default)] struct MSG { hwnd: H, message: u32, wparam: usize, lparam: isize, time: u32, pt: POINT }
-#[repr(C)] struct WNDCLASSW {
-    style: u32, proc_: WndProc, cls_extra: i32, wnd_extra: i32, instance: H,
-    icon: H, cursor: H, brush: H, menu: *const u16, class: *const u16,
-}
-#[repr(C)] struct BLENDFUNCTION { op: u8, flags: u8, alpha: u8, format: u8 }
-#[repr(C)] struct BITMAPINFO {
-    size: u32, width: i32, height: i32, planes: u16, bits: u16, compression: u32,
-    image: u32, xppm: i32, yppm: i32, used: u32, important: u32, colors: [u32; 1],
-}
-#[repr(C)] #[derive(Default)] struct SYSTEMTIME { year: u16, month: u16, weekday: u16, day: u16, hour: u16, minute: u16, second: u16, ms: u16 }
-#[repr(C)] #[derive(Default)] struct POWER { ac: u8, flag: u8, percent: u8, saver: u8, life: u32, full: u32 }
-#[repr(C)] #[derive(Default)] struct MEMORY { length: u32, load: u32, rest: [u64; 7] }
-#[repr(C)] #[derive(Default, Clone, Copy)] struct FILETIME { lo: u32, hi: u32 }
+#[derive(Clone, Copy)]
+struct Spring { x: f32, v: f32 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn RegisterClassW(c: *const WNDCLASSW) -> u16;
-    fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: H, menu: H, inst: H, param: *const c_void) -> H;
-    fn DefWindowProcW(h: H, m: u32, w: usize, l: isize) -> isize;
-    fn GetMessageW(m: *mut MSG, h: H, min: u32, max: u32) -> i32;
-    fn TranslateMessage(m: *const MSG) -> i32;
-    fn DispatchMessageW(m: *const MSG) -> isize;
-    fn PostQuitMessage(code: i32);
-    fn ShowWindow(h: H, cmd: i32) -> i32;
-    fn SetTimer(h: H, id: usize, ms: u32, f: *const c_void) -> usize;
-    fn UpdateLayeredWindow(h: H, dst: H, pos: *const POINT, size: *const SIZE, src: H, src_pos: *const POINT, key: u32, blend: *const BLENDFUNCTION, flags: u32) -> i32;
-    fn SetWindowPos(h: H, after: H, x: i32, y: i32, w: i32, ht: i32, flags: u32) -> i32;
-    fn GetCursorPos(p: *mut POINT) -> i32;
-    fn GetSystemMetrics(i: i32) -> i32;
-    fn SetProcessDPIAware() -> i32;
-    fn GetDC(h: H) -> H;
-    fn ReleaseDC(h: H, dc: H) -> i32;
-    fn LoadCursorW(inst: H, name: *const u16) -> H;
-    fn DrawTextW(dc: H, text: *const u16, len: i32, r: *mut RECT, fmt: u32) -> i32;
-    fn CreatePopupMenu() -> H;
-    fn AppendMenuW(menu: H, flags: u32, id: usize, text: *const u16) -> i32;
-    fn TrackPopupMenu(menu: H, flags: u32, x: i32, y: i32, reserved: i32, h: H, r: *const RECT) -> i32;
-    fn DestroyMenu(menu: H) -> i32;
-    fn SetForegroundWindow(h: H) -> i32;
-    fn GetForegroundWindow() -> H;
-    fn GetWindowRect(h: H, r: *mut RECT) -> i32;
-    fn GetClassNameW(h: H, buf: *mut u16, max: i32) -> i32;
-    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
-    fn MessageBeep(kind: u32) -> i32;
-}
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateCompatibleDC(dc: H) -> H;
-    fn CreateDIBSection(dc: H, info: *const BITMAPINFO, usage: u32, bits: *mut *mut u32, section: H, offset: u32) -> H;
-    fn SelectObject(dc: H, obj: H) -> H;
-    fn CreateFontW(h: i32, w: i32, esc: i32, orient: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> H;
-    fn SetBkMode(dc: H, mode: i32) -> i32;
-    fn SetTextColor(dc: H, color: u32) -> u32;
-    fn GetDeviceCaps(dc: H, index: i32) -> i32;
-    fn GdiFlush() -> i32;
-}
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> H;
-    fn GetLocalTime(t: *mut SYSTEMTIME);
-    fn GetSystemPowerStatus(p: *mut POWER) -> i32;
-    fn GlobalMemoryStatusEx(m: *mut MEMORY) -> i32;
-    fn GetSystemTimes(idle: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> i32;
-    fn CreateMutexW(attr: *const c_void, owner: i32, name: *const u16) -> H;
-    fn GetLastError() -> u32;
-}
-
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
-
-const CANVAS_W: f32 = 520.0;
-const CANVAS_H: f32 = 210.0;
-const TOP: f32 = 8.0;
-const CYAN: [f32; 3] = [80.0, 220.0, 255.0];
-const VIOLET: [f32; 3] = [175.0, 120.0, 255.0];
-const WHITE: [f32; 3] = [245.0, 245.0, 247.0];
-const GRAY: [f32; 3] = [145.0, 145.0, 155.0];
-const GREEN: [f32; 3] = [70.0, 220.0, 120.0];
-
-#[derive(Clone, Copy)] struct Spring { x: f32, v: f32 }
 impl Spring {
+    fn new(x: f32) -> Spring { Spring { x, v: 0.0 } }
+    /// Damped spring; returns true while still moving.
     fn step(&mut self, target: f32, dt: f32) -> bool {
+        if self.x == target && self.v == 0.0 { return false; }
         for _ in 0..4 {
             let h = dt / 4.0;
-            self.v += ((target - self.x) * 320.0 - self.v * 28.0) * h;
+            self.v += ((target - self.x) * 300.0 - self.v * 29.0) * h;
             self.x += self.v * h;
         }
-        if (target - self.x).abs() < 0.2 && self.v.abs() < 2.0 { self.x = target; self.v = 0.0; return false; }
+        if (target - self.x).abs() < 0.15 && self.v.abs() < 2.0 { self.x = target; self.v = 0.0; }
         true
     }
 }
 
-struct Canvas { dc: H, bits: *mut u32, w: i32, h: i32 }
-impl Canvas {
-    unsafe fn new(w: i32, h: i32) -> Canvas {
-        let dc = CreateCompatibleDC(0);
-        let info = BITMAPINFO { size: 40, width: w, height: -h, planes: 1, bits: 32, compression: 0, image: 0, xppm: 0, yppm: 0, used: 0, important: 0, colors: [0] };
-        let mut bits: *mut u32 = null_mut();
-        let bmp = CreateDIBSection(dc, &info, 0, &mut bits, 0, 0);
-        assert!(bmp != 0 && !bits.is_null(), "could not create drawing surface");
-        SelectObject(dc, bmp);
-        Canvas { dc, bits, w, h }
-    }
-    fn pixels(&mut self) -> &mut [u32] { unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) } }
-}
-
-// Premultiplied "source over" blend into one BGRA pixel.
-fn blend(dst: &mut u32, c: [f32; 3], a: f32) {
-    if a <= 0.0 { return; }
-    let a = a.min(1.0);
-    let ch = |shift: u32, src: f32| -> u32 {
-        let d = ((*dst >> shift) & 255) as f32;
-        ((src * a + d * (1.0 - a)).round() as u32).min(255) << shift
-    };
-    *dst = ch(0, c[2]) | ch(8, c[1]) | ch(16, c[0]) | ch(24, 255.0);
-}
-
-// Signed distance to a rounded rectangle (negative means inside).
-fn sdf(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
-    let qx = (px - x - w / 2.0).abs() - w / 2.0 + r;
-    let qy = (py - y - h / 2.0).abs() - h / 2.0 + r;
-    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
-}
-
-#[derive(Clone, Copy, PartialEq)] enum Hit { Prev, Play, Next, Minus, Plus, Focus }
-#[derive(Clone, Copy)] enum Align { Left, Center, Right }
-
 struct App {
-    hwnd: H, s: f32, origin: POINT,
-    main: Canvas, mask: Canvas, fonts: [H; 3],
-    w: Spring, h: Spring,
-    last: Instant, sampled: Instant,
-    open: bool, hidden: bool,
-    hover_since: Instant, left_since: Instant,
-    minutes: u32, focus_end: Option<Instant>, focus_total: f32,
-    notice: Option<(String, Instant)>,
-    time: SYSTEMTIME, battery: Option<(u8, bool)>, cpu: u32, ram: u32, prev_cpu: (u64, u64),
+    hwnd: HWND,
+    canvas: Canvas,
+    origin: POINT,
+    w: Spring, h: Spring, y: Spring,
+    mode: Mode,
+    hidden_for_fullscreen: bool,
+    click_through: bool,
+    interval: u32,
+    start: Instant, last: Instant, sampled: Instant, polled: Instant,
+    hover_since: Option<Instant>,
+    left_since: Instant,
+    was_down: bool,
+    stats: system::Stats,
+    focus: focus::Focus,
+    media: media::Media,
+    bright: brightness::Brightness,
+    track: Option<media::Track>,
+    old_art: Option<Arc<Vec<u8>>>,
+    changed: Instant,
+    volume: Option<(f32, bool)>,
+    brightness: Option<i32>,
+    notice: Option<(Notice, Instant)>,
+    hover: Option<Hit>,
+    drag: Option<Hit>,
+    drag_seek: Option<f32>,
     signature: String,
 }
 
 impl App {
-    fn sample(&mut self) {
-        unsafe {
-            GetLocalTime(&mut self.time);
-            let mut p = POWER::default();
-            if GetSystemPowerStatus(&mut p) != 0 {
-                let new = if p.flag & 128 != 0 || p.percent > 100 { None } else { Some((p.percent, p.ac == 1)) };
-                if let (Some((_, false)), Some((pct, true))) = (self.battery, new) {
-                    self.notice = Some((format!("Charging  {pct}%"), Instant::now() + Duration::from_secs(3)));
-                }
-                self.battery = new;
-            }
-            let mut m = MEMORY { length: std::mem::size_of::<MEMORY>() as u32, ..Default::default() };
-            if GlobalMemoryStatusEx(&mut m) != 0 { self.ram = m.load; }
-            let (mut i, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-            if GetSystemTimes(&mut i, &mut k, &mut u) != 0 {
-                let n = |f: FILETIME| ((f.hi as u64) << 32) | f.lo as u64;
-                let (idle, total) = (n(i), n(k) + n(u));
-                let (di, dt) = (idle.saturating_sub(self.prev_cpu.0), total.saturating_sub(self.prev_cpu.1));
-                if dt > 0 { self.cpu = (100 * dt.saturating_sub(di) / dt) as u32; }
-                self.prev_cpu = (idle, total);
-            }
+    fn show_notice(&mut self, n: Notice, secs: f32) {
+        // The open panel already shows these values.
+        if self.mode != Mode::Open || n == Notice::FocusDone {
+            self.notice = Some((n, Instant::now() + Duration::from_secs_f32(secs)));
         }
     }
 
-    // Island rectangle in logical units: x, y, width, height.
-    fn island(&self) -> (f32, f32, f32, f32) { ((CANVAS_W - self.w.x) / 2.0, TOP, self.w.x, self.h.x) }
+    /// Island rectangle in logical canvas units.
+    fn island(&self) -> (f32, f32, f32, f32) { ((CANVAS_W - self.w.x) / 2.0, self.y.x, self.w.x, self.h.x) }
 
-    fn fullscreen_app(&self) -> bool {
-        unsafe {
-            let fg = GetForegroundWindow();
-            if fg == 0 || fg == self.hwnd { return false; }
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(fg, name.as_mut_ptr(), 64).max(0) as usize;
-            let class = String::from_utf16_lossy(&name[..n]);
-            if class == "Progman" || class == "WorkerW" { return false; }
-            let mut r = RECT::default();
-            GetWindowRect(fg, &mut r);
-            r.l <= 0 && r.t <= 0 && r.r >= GetSystemMetrics(0) && r.b >= GetSystemMetrics(1)
-        }
+    fn cursor(&self) -> (f32, f32) {
+        let mut p = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut p); }
+        ((p.x - self.origin.x) as f32 / self.canvas.s, (p.y - self.origin.y) as f32 / self.canvas.s)
     }
 
-    fn remaining(&self) -> Option<u64> {
-        self.focus_end.map(|e| (e.saturating_duration_since(Instant::now()).as_millis() as u64).div_ceil(1000))
+    fn poll(&mut self) {
+        let now = Instant::now();
+        let track = self.media.track();
+        let key = |t: &Option<media::Track>| t.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+        if key(&track) != key(&self.track) {
+            self.old_art = self.track.as_ref().and_then(|t| t.art.clone());
+            self.changed = now;
+            if track.as_ref().is_some_and(|t| t.playing) { self.show_notice(Notice::Track, 3.0); }
+        }
+        self.track = track;
+
+        let volume = audio::read();
+        if let (Some(a), Some(b)) = (self.volume, volume) {
+            if (a.0 - b.0).abs() > 0.004 || a.1 != b.1 { self.show_notice(Notice::Volume, 1.8); }
+        }
+        self.volume = volume;
+
+        let brightness = self.bright.level();
+        if let (Some(a), Some(b)) = (self.brightness, brightness) {
+            if a != b { self.show_notice(Notice::Brightness, 1.8); }
+        }
+        self.brightness = brightness;
     }
 
     fn tick(&mut self) {
@@ -205,231 +122,214 @@ impl App {
         let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
 
+        if now.duration_since(self.polled) >= Duration::from_millis(150) {
+            self.polled = now;
+            self.poll();
+        }
         if now.duration_since(self.sampled) >= Duration::from_secs(1) {
             self.sampled = now;
-            self.sample();
-            let hide = self.fullscreen_app();
-            if hide != self.hidden {
-                self.hidden = hide;
-                unsafe { ShowWindow(self.hwnd, if hide { 0 } else { 4 }); }
+            let was = self.stats.battery;
+            self.stats.sample();
+            if let (Some((_, false)), Some((_, true))) = (was, self.stats.battery) { self.show_notice(Notice::Charging, 3.0); }
+            let hide = system::fullscreen_app(self.hwnd);
+            if hide != self.hidden_for_fullscreen {
+                self.hidden_for_fullscreen = hide;
+                self.mode = Mode::Hidden;
+                self.signature.clear();
+                unsafe { let _ = ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
             }
-            // Stay above other topmost windows.
-            unsafe { SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+            unsafe { let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         }
-        if self.focus_end.is_some_and(|e| now >= e) {
-            self.focus_end = None;
-            self.notice = Some(("Focus complete".into(), now + Duration::from_secs(5)));
-            unsafe { MessageBeep(0x40); }
+        if self.focus.finished() {
+            self.show_notice(Notice::FocusDone, 6.0);
+            unsafe { let _ = MessageBeep(MB_ICONASTERISK); }
         }
-        if self.notice.as_ref().is_some_and(|n| now >= n.1) { self.notice = None; }
+        if self.notice.is_some_and(|n| now >= n.1) { self.notice = None; }
+        if self.hidden_for_fullscreen { self.set_interval(200); return; }
 
-        let mut p = POINT::default();
-        unsafe { GetCursorPos(&mut p); }
+        // Pointer logic.
+        let (mx, my) = self.cursor();
         let (ix, iy, iw, ih) = self.island();
-        let mx = (p.x - self.origin.x) as f32 / self.s;
-        let my = (p.y - self.origin.y) as f32 / self.s;
-        let over = sdf(mx, my, ix, iy, iw, ih, (ih / 2.0).min(30.0)) <= 0.0;
-        if over {
-            self.left_since = now;
-            if now.duration_since(self.hover_since) > Duration::from_millis(90) { self.open = true; }
-        } else {
-            self.hover_since = now;
-            if now.duration_since(self.left_since) > Duration::from_millis(350) { self.open = false; }
-        }
+        let radius = (ih / 2.0).min(28.0);
+        let over = sdf(mx, my, ix, iy.max(0.0), iw, ih + iy.min(0.0), radius) <= 0.0;
+        let near = (mx - CANVAS_W / 2.0).abs() <= 90.0 && (0.0..=9.0).contains(&my);
+        let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+        let pressed = down && !self.was_down;
+        self.was_down = down;
 
-        let (tw, th) = if self.open { (440.0, 156.0) }
-            else if self.notice.is_some() { (300.0, 36.0) }
-            else if self.focus_end.is_some() { (230.0, 36.0) }
-            else { (200.0, 36.0) };
-        let a = self.w.step(tw, dt);
-        let b = self.h.step(th, dt);
-
-        let signature = format!("{}:{} {:?} {} {} {:?} {} {} {:?}",
-            self.time.hour, self.time.minute, self.battery, self.cpu, self.ram,
-            self.remaining(), self.minutes, self.open, self.notice.as_ref().map(|n| &n.0));
-        if !self.hidden && (a || b || signature != self.signature) {
-            self.signature = signature;
-            self.render();
-        }
-    }
-
-    // Fill a rounded rectangle, anti-aliased. All arguments are logical units.
-    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: [f32; 3], a: f32) {
-        let s = self.s;
-        let (cw, ch) = (self.main.w, self.main.h);
-        let (x, y, w, h, r) = (x * s, y * s, w * s, h * s, r * s);
-        let px = self.main.pixels();
-        for j in ((y - 1.0).floor() as i32).max(0)..((y + h + 1.0).ceil() as i32).min(ch) {
-            for i in ((x - 1.0).floor() as i32).max(0)..((x + w + 1.0).ceil() as i32).min(cw) {
-                let d = sdf(i as f32 + 0.5, j as f32 + 0.5, x, y, w, h, r);
-                blend(&mut px[(j * cw + i) as usize], c, a * (0.5 - d).clamp(0.0, 1.0));
+        match self.mode {
+            Mode::Open => {
+                // Only an outside click closes the panel.
+                if pressed && !over && self.drag.is_none() { self.mode = Mode::Hidden; }
             }
-        }
-    }
-
-    fn triangle(&mut self, cx: f32, cy: f32, size: f32, dir: f32, c: [f32; 3], a: f32) {
-        let steps = (size * self.s * 2.0).ceil() as i32;
-        for k in 0..steps {
-            let t = k as f32 / steps as f32; // 0 at the flat side, 1 at the tip
-            let x = cx + dir * (t - 0.5) * size;
-            let half = size * 0.6 * (1.0 - t);
-            self.fill(x - 0.4, cy - half, 0.8, half * 2.0, 0.3, c, a);
-        }
-    }
-
-    fn text(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32, font: usize, align: Align, c: [f32; 3], a: f32) {
-        let s = self.s;
-        let mut r = RECT { l: (x * s) as i32, t: (y * s) as i32, r: ((x + w) * s) as i32, b: ((y + h) * s) as i32 };
-        let (cw, ch) = (self.mask.w, self.mask.h);
-        let rows = r.t.max(0)..r.b.min(ch);
-        let cols = r.l.max(0)..r.r.min(cw);
-        for j in rows.clone() { for i in cols.clone() { self.mask.pixels()[(j * cw + i) as usize] = 0; } }
-        let flags = 0x4 | 0x20 | 0x800 | match align { Align::Left => 0, Align::Center => 1, Align::Right => 2 };
-        let t = wide(text);
-        unsafe {
-            SelectObject(self.mask.dc, self.fonts[font]);
-            DrawTextW(self.mask.dc, t.as_ptr(), -1, &mut r, flags);
-            GdiFlush();
-        }
-        for j in rows { for i in cols.clone() {
-            let k = (j * cw + i) as usize;
-            let cover = (self.mask.pixels()[k] & 255) as f32 / 255.0;
-            blend(&mut self.main.pixels()[k], c, cover * a);
-        } }
-    }
-
-    // The "focus halo": a gradient line that travels round the island's edge.
-    fn halo(&mut self, progress: f32) {
-        let s = self.s;
-        let (ix, iy, iw, ih) = self.island();
-        let r = (ih / 2.0).min(30.0);
-        let (cw, ch) = (self.main.w, self.main.h);
-        let (cx, cy) = (ix + iw / 2.0, iy + ih / 2.0);
-        let px = self.main.pixels();
-        for j in 0..ch { for i in 0..cw {
-            let (x, y) = ((i as f32 + 0.5) / s, (j as f32 + 0.5) / s);
-            let d = sdf(x, y, ix, iy, iw, ih, r);
-            if !(-4.0..=4.0).contains(&d) { continue; }
-            // Angle measured clockwise from the top, with the shape squared up.
-            let t = (((x - cx) / iw).atan2(-(y - cy) / ih) / std::f32::consts::TAU).rem_euclid(1.0);
-            if t > progress { continue; }
-            let c = [0, 1, 2].map(|k| CYAN[k] + (VIOLET[k] - CYAN[k]) * t);
-            let edge = (d + 1.0).abs();
-            let line = (1.6 - edge).clamp(0.0, 1.0);
-            let glow = (1.0 - edge / 4.0).max(0.0).powi(2) * 0.45;
-            blend(&mut px[(j * cw + i) as usize], c, line.max(glow));
-        } }
-    }
-
-    fn render(&mut self) {
-        self.main.pixels().fill(0);
-        let (ix, iy, iw, ih) = self.island();
-        let r = (ih / 2.0).min(30.0);
-        for k in (1..=6).rev() {
-            let k = k as f32;
-            self.fill(ix - k, iy - k + 3.0, iw + 2.0 * k, ih + 2.0 * k, r + k, [0.0; 3], 0.035);
-        }
-        self.fill(ix, iy, iw, ih, r, [70.0, 70.0, 80.0], 1.0);
-        self.fill(ix + 1.0, iy + 1.0, iw - 2.0, ih - 2.0, r - 1.0, [8.0, 8.0, 11.0], 1.0);
-
-        let t = &self.time;
-        let hour = match t.hour % 12 { 0 => 12, h => h };
-        let clock = format!("{hour}:{:02}", t.minute);
-        let ampm = if t.hour < 12 { "AM" } else { "PM" };
-        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-        const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-        let date = format!("{}, {} {}", DAYS[t.weekday as usize % 7], MONTHS[(t.month.max(1) as usize - 1) % 12], t.day);
-        let battery = match self.battery { Some((p, true)) => format!("Charging {p}%"), Some((p, false)) => format!("Battery {p}%"), None => "Plugged in".into() };
-        let left = self.remaining().map(|s| format!("{}:{:02}", s / 60, s % 60));
-
-        let open = ((ih - 80.0) / 76.0).clamp(0.0, 1.0);
-        let closed = (1.0 - (ih - 36.0) / 30.0).clamp(0.0, 1.0);
-
-        if closed > 0.0 {
-            if let Some(msg) = self.notice.as_ref().map(|n| n.0.clone()) {
-                self.fill(ix + 14.0, iy + 14.0, 8.0, 8.0, 4.0, GREEN, closed);
-                self.text(&msg, ix, iy, iw, ih, 1, Align::Center, WHITE, closed);
-            } else {
-                self.text(&clock, ix + 16.0, iy, 70.0, ih, 1, Align::Left, WHITE, closed);
-                let (right, color) = match (&left, self.battery) {
-                    (Some(l), _) => (l.clone(), CYAN),
-                    (None, Some((p, charging))) => (format!("{p}%"), if charging { GREEN } else { GRAY }),
-                    (None, None) => (ampm.to_string(), GRAY),
-                };
-                self.text(&right, ix + iw - 86.0, iy, 70.0, ih, 1, Align::Right, color, closed);
-            }
-        }
-        if open > 0.0 {
-            self.text(&clock, ix + 24.0, iy + 12.0, 160.0, 44.0, 2, Align::Left, WHITE, open);
-            self.text(&date, ix + 24.0, iy + 56.0, 220.0, 20.0, 0, Align::Left, GRAY, open);
-            self.text(&battery, ix + 220.0, iy + 24.0, 196.0, 20.0, 1, Align::Right, WHITE, open);
-            let stats = format!("CPU {}%     RAM {}%", self.cpu, self.ram);
-            self.text(&stats, ix + 220.0, iy + 52.0, 196.0, 20.0, 0, Align::Right, GRAY, open);
-            self.fill(ix + 24.0, iy + 86.0, iw - 48.0, 1.0, 0.0, WHITE, 0.10 * open);
-
-            let y = iy + 120.0;
-            // Previous / play-pause / next
-            self.triangle(ix + 36.0, y, 9.0, -1.0, WHITE, open);
-            self.triangle(ix + 45.0, y, 9.0, -1.0, WHITE, open);
-            self.fill(ix + 66.0, y - 18.0, 36.0, 36.0, 18.0, WHITE, 0.10 * open);
-            self.triangle(ix + 80.0, y, 10.0, 1.0, WHITE, open);
-            self.fill(ix + 87.0, y - 6.0, 2.5, 12.0, 1.0, WHITE, open);
-            self.fill(ix + 91.5, y - 6.0, 2.5, 12.0, 1.0, WHITE, open);
-            self.triangle(ix + 123.0, y, 9.0, 1.0, WHITE, open);
-            self.triangle(ix + 132.0, y, 9.0, 1.0, WHITE, open);
-            // Focus timer
-            for cx in [238.0, 350.0] { self.fill(ix + cx - 14.0, y - 14.0, 28.0, 28.0, 14.0, WHITE, 0.10 * open); }
-            self.fill(ix + 232.0, y - 1.0, 12.0, 2.0, 1.0, WHITE, open);
-            self.fill(ix + 344.0, y - 1.0, 12.0, 2.0, 1.0, WHITE, open);
-            self.fill(ix + 349.0, y - 6.0, 2.0, 12.0, 1.0, WHITE, open);
-            let shown = left.clone().unwrap_or_else(|| format!("{}:00", self.minutes));
-            self.text(&shown, ix + 254.0, y - 14.0, 80.0, 28.0, 1, Align::Center, if left.is_some() { CYAN } else { WHITE }, open);
-            self.fill(ix + 380.0, y - 18.0, 36.0, 36.0, 18.0, VIOLET, open);
-            if left.is_some() { self.fill(ix + 392.0, y - 6.0, 12.0, 12.0, 2.0, WHITE, open); }
-            else { self.triangle(ix + 399.0, y, 12.0, 1.0, WHITE, open); }
-        }
-        if let Some(end) = self.focus_end {
-            let p = end.saturating_duration_since(Instant::now()).as_secs_f32() / self.focus_total;
-            self.halo(p.clamp(0.0, 1.0));
-        }
-
-        let size = SIZE { cx: self.main.w, cy: self.main.h };
-        let zero = POINT::default();
-        let f = BLENDFUNCTION { op: 0, flags: 0, alpha: 255, format: 1 };
-        unsafe {
-            let screen = GetDC(0);
-            UpdateLayeredWindow(self.hwnd, screen, &self.origin, &size, self.main.dc, &zero, 0, &f, 2);
-            ReleaseDC(0, screen);
-        }
-    }
-
-    fn hit(&self, px: i32, py: i32) -> Option<Hit> {
-        if !self.open || self.h.x < 140.0 { return None; }
-        let (ix, iy, _, _) = self.island();
-        let (x, y) = (px as f32 / self.s - ix, py as f32 / self.s - iy);
-        [(40.0, Hit::Prev), (84.0, Hit::Play), (128.0, Hit::Next), (238.0, Hit::Minus), (350.0, Hit::Plus), (398.0, Hit::Focus)]
-            .into_iter().find(|(cx, _)| (x - cx).abs() <= 20.0 && (y - 120.0).abs() <= 20.0).map(|(_, h)| h)
-    }
-
-    fn click(&mut self, hit: Hit) {
-        let key = |vk: u8| unsafe { keybd_event(vk, 0, 1, 0); keybd_event(vk, 0, 3, 0); };
-        match hit {
-            Hit::Prev => key(0xB1),
-            Hit::Play => key(0xB3),
-            Hit::Next => key(0xB0),
-            Hit::Minus => self.adjust(-5),
-            Hit::Plus => self.adjust(5),
-            Hit::Focus => {
-                if self.focus_end.take().is_none() {
-                    self.focus_total = (self.minutes * 60) as f32;
-                    self.focus_end = Some(Instant::now() + Duration::from_secs(self.minutes as u64 * 60));
+            _ => {
+                if over || near {
+                    self.left_since = now;
+                    let since = *self.hover_since.get_or_insert(now);
+                    if now.duration_since(since) >= Duration::from_millis(80) { self.mode = Mode::Peek; }
+                } else {
+                    self.hover_since = None;
+                    if now.duration_since(self.left_since) >= Duration::from_millis(300) { self.mode = Mode::Hidden; }
                 }
             }
         }
+
+        // Let clicks pass through everything except the island itself.
+        let through = !(over || self.drag.is_some());
+        if through != self.click_through {
+            self.click_through = through;
+            unsafe {
+                let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+                let ex = if through { ex | WS_EX_TRANSPARENT.0 } else { ex & !WS_EX_TRANSPARENT.0 };
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex as i32);
+            }
+        }
+        self.hover = if self.mode == Mode::Open && over { self.hit(mx, my) } else { None };
+
+        let (tw, th, ty) = match self.mode {
+            Mode::Open => (ui::OPEN_W, ui::open_height(self.track.is_some()), 8.0),
+            Mode::Peek => (340.0, 44.0, 8.0),
+            Mode::Hidden if self.notice.is_some() => (320.0, 44.0, 8.0),
+            // A running focus timer keeps a small indicator on screen.
+            Mode::Hidden if self.focus.active() => (150.0, 28.0, 4.0),
+            Mode::Hidden => (128.0, 30.0, -26.0),
+        };
+        let moving = self.w.step(tw, dt) | self.h.step(th, dt) | self.y.step(ty, dt);
+
+        let fading = now.duration_since(self.changed) < Duration::from_millis(400);
+        let visible = self.mode != Mode::Hidden || self.notice.is_some();
+        let animating = moving || fading || (visible && self.track.as_ref().is_some_and(|t| t.playing));
+        let signature = format!("{:?}{} {} {:?} {} {} {} {} {:?} {:?} {:?} {} {:?} {:?} {:?}",
+            self.mode as u8, self.stats.time.wMinute, self.stats.time.wHour, self.stats.battery, self.stats.cpu, self.stats.ram,
+            self.focus.label(), self.focus.active() as u8 + self.focus.running() as u8, self.volume, self.brightness,
+            self.hover.map(|h| h as u8), self.notice.map_or(0, |n| n.0 as u8 + 1),
+            self.track.as_ref().map(|t| (&t.title, &t.artist, t.playing, t.position() as u64, t.duration as u64, t.art.is_some())),
+            self.drag_seek, self.focus.minutes);
+        if animating || signature != self.signature {
+            self.signature = signature;
+            self.render();
+        }
+        // Full frame rate only when something moves or the pointer is close.
+        // Equaliser-only frames run at about 30 fps to save CPU.
+        self.set_interval(if moving || fading || self.drag.is_some() || my < 60.0 { 15 } else if visible { 33 } else { 50 });
     }
 
-    fn adjust(&mut self, by: i32) {
-        if self.focus_end.is_none() { self.minutes = (self.minutes as i32 + by).clamp(5, 120) as u32; }
+    fn set_interval(&mut self, ms: u32) {
+        if ms != self.interval {
+            self.interval = ms;
+            unsafe { SetTimer(self.hwnd, 1, ms, None); }
+        }
+    }
+
+    fn render(&mut self) {
+        let (ix, iy, iw, ih) = self.island();
+        let radius = (ih / 2.0).min(28.0);
+        let c = &mut self.canvas;
+        c.clear();
+        c.panel(ix, iy, iw, ih, radius);
+        let v = ui::View {
+            stats: &self.stats, focus: &self.focus, track: self.track.as_ref(), old_art: self.old_art.as_ref(),
+            fade: (self.changed.elapsed().as_secs_f32() / 0.35).min(1.0),
+            volume: self.volume, brightness: self.brightness, notice: self.notice.map(|n| n.0),
+            hover: self.hover, drag_seek: self.drag_seek, clock: self.start.elapsed().as_secs_f32(),
+        };
+        // Content fades with the shape so nothing pops or spills outside it.
+        let open = ((ih - (ui::open_height(self.track.is_some()) - 60.0)) / 55.0).clamp(0.0, 1.0);
+        let small = (1.0 - (ih - 46.0) / 40.0).clamp(0.0, 1.0) * ((iy + 8.0) / 14.0).clamp(0.0, 1.0);
+        if open > 0.0 { ui::expanded(c, &v, (CANVAS_W - ui::OPEN_W) / 2.0, iy, open); }
+        if small > 0.0 {
+            if self.mode == Mode::Hidden && self.notice.is_none() && self.focus.active() {
+                c.text(&self.focus.label(), ix, iy, iw, ih, draw::Font::Body, draw::Align::Center, draw::CYAN, small);
+            } else {
+                ui::compact(c, &v, ix, iy, iw, ih, small);
+            }
+        }
+        if self.focus.active() {
+            c.halo(ix, iy, iw, ih, radius, self.focus.fraction(), 1.0);
+        } else if iy < 0.0 {
+            // The subtle idle indication on the hidden sliver.
+            c.gradient(CANVAS_W / 2.0 - 22.0, iy + ih - 3.0, 44.0, 2.0, 0.8);
+        }
+
+        let size = SIZE { cx: c.w, cy: c.h };
+        let zero = POINT::default();
+        let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+        unsafe {
+            let screen = GetDC(None);
+            let _ = UpdateLayeredWindow(self.hwnd, screen, Some(&self.origin), Some(&size), c.dc(), Some(&zero), COLORREF(0), Some(&blend), ULW_ALPHA);
+            ReleaseDC(None, screen);
+        }
+    }
+
+    fn hit(&self, mx: f32, my: f32) -> Option<Hit> {
+        if self.mode != Mode::Open || self.h.x < 200.0 { return None; }
+        let (x, y) = (mx - (CANVAS_W - ui::OPEN_W) / 2.0, my - self.y.x);
+        ui::controls(self.track.is_some()).into_iter()
+            .find(|(_, r)| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
+            .map(|c| c.0)
+    }
+
+    fn drag_to(&mut self, mx: f32) {
+        let Some(hit) = self.drag else { return };
+        let Some((_, r)) = ui::controls(self.track.is_some()).into_iter().find(|c| c.0 == hit) else { return };
+        let inset = if hit == Hit::Seek { 0.0 } else { 4.0 };
+        let f = ((mx - (CANVAS_W - ui::OPEN_W) / 2.0 - r[0] - inset) / (r[2] - inset * 2.0)).clamp(0.0, 1.0);
+        match hit {
+            Hit::Volume => { audio::set_level(f); self.volume = Some((f, f == 0.0 && self.volume.is_some_and(|v| v.1))); }
+            Hit::Bright => if self.brightness.is_some() {
+                let p = (f * 100.0).round() as i32;
+                self.bright.set(p);
+                self.brightness = Some(p);
+            },
+            Hit::Seek => self.drag_seek = Some(f),
+            _ => {}
+        }
+    }
+
+    fn press(&mut self) {
+        let (mx, my) = self.cursor();
+        if self.mode != Mode::Open {
+            self.mode = Mode::Open;
+            self.notice = None;
+            return;
+        }
+        let Some(hit) = self.hit(mx, my) else { return };
+        match hit {
+            Hit::Volume | Hit::Bright => self.drag = Some(hit),
+            Hit::Seek if self.track.as_ref().is_some_and(|t| t.can_seek && t.duration > 0.0) => self.drag = Some(hit),
+            Hit::Seek => {}
+            Hit::Prev => self.media.send(media::Command::Previous),
+            Hit::Play => self.media.send(media::Command::Toggle),
+            Hit::Next => self.media.send(media::Command::Next),
+            Hit::Mute => if let Some((level, muted)) = self.volume {
+                audio::set_mute(!muted);
+                self.volume = Some((level, !muted));
+            },
+            Hit::Minus => self.focus.adjust(-5),
+            Hit::Plus => self.focus.adjust(5),
+            Hit::Focus => self.focus.toggle(),
+            Hit::Stop => self.focus.stop(),
+        }
+        if self.drag.is_some() {
+            unsafe { SetCapture(self.hwnd); }
+            self.drag_to(mx);
+        }
+    }
+
+    fn release(&mut self) {
+        if let (Some(f), Some(t)) = (self.drag_seek.take(), self.track.as_ref()) {
+            self.media.send(media::Command::Seek(f as f64 * t.duration));
+        }
+        self.drag = None;
+    }
+
+    fn wheel(&mut self, up: bool) {
+        let d = if up { 1 } else { -1 };
+        match self.hover {
+            Some(Hit::Minus | Hit::Plus | Hit::Focus | Hit::Stop) => self.focus.adjust(d),
+            Some(Hit::Bright) => if let Some(b) = self.brightness { self.bright.set(b + d * 5); },
+            _ => if let Some((l, _)) = self.volume { audio::set_level(l + d as f32 * 0.02); },
+        }
     }
 }
 
@@ -440,79 +340,101 @@ fn with_app(f: impl FnOnce(&mut App)) {
     APP.with(|a| if let Ok(mut a) = a.try_borrow_mut() { if let Some(app) = a.as_mut() { f(app) } });
 }
 
-unsafe extern "system" fn wndproc(h: H, msg: u32, wp: usize, lp: isize) -> isize {
-    match msg {
-        0x0113 => with_app(|a| a.tick()), // WM_TIMER
-        0x0202 => { // left button up
-            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            with_app(|a| if let Some(hit) = a.hit(x, y) { a.click(hit) });
-        }
-        0x020A => { // mouse wheel
-            let up = ((wp >> 16) as u16 as i16) > 0;
-            with_app(|a| a.adjust(if up { 1 } else { -1 }));
-        }
-        0x0205 => { // right button up: quit menu
-            let menu = CreatePopupMenu();
-            AppendMenuW(menu, 0, 1, wide("Quit Halo Island").as_ptr());
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            SetForegroundWindow(h);
-            let chosen = TrackPopupMenu(menu, 0x0100, p.x, p.y, 0, h, null());
-            DestroyMenu(menu);
-            if chosen == 1 { PostQuitMessage(0); }
-        }
-        0x0002 => PostQuitMessage(0),
-        _ => return DefWindowProcW(h, msg, wp, lp),
+/// Scale and window position for the primary monitor.
+fn placement() -> (f32, POINT) {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let s = dx as f32 / 96.0;
+        let w = (CANVAS_W * s).ceil() as i32;
+        (s, POINT { x: (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y: 0 })
     }
-    0
 }
 
-fn main() {
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => with_app(App::tick),
+        WM_LBUTTONDOWN => with_app(App::press),
+        WM_MOUSEMOVE => with_app(|a| if a.drag.is_some() { let x = a.cursor().0; a.drag_to(x); }),
+        WM_LBUTTONUP => { with_app(App::release); let _ = ReleaseCapture(); }
+        WM_CAPTURECHANGED => with_app(App::release),
+        WM_MOUSEWHEEL => with_app(|a| a.wheel((wp.0 >> 16) as u16 as i16 > 0)),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| {
+            let (s, origin) = placement();
+            a.canvas = Canvas::new(CANVAS_W, CANVAS_H, s);
+            a.origin = origin;
+            a.signature.clear();
+        }),
+        WM_RBUTTONUP => {
+            if let Ok(menu) = CreatePopupMenu() {
+                let _ = AppendMenuW(menu, MF_STRING, 1, w!("Quit Halo Island"));
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let _ = SetForegroundWindow(h);
+                let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, h, None);
+                let _ = DestroyMenu(menu);
+                if chosen.0 == 1 { PostQuitMessage(0); }
+            }
+        }
+        WM_DESTROY => PostQuitMessage(0),
+        _ => return DefWindowProcW(h, msg, wp, lp),
+    }
+    LRESULT(0)
+}
+
+fn run() -> windows::core::Result<()> {
     unsafe {
-        CreateMutexW(null(), 0, wide("HaloIslandSingleInstance").as_ptr());
-        if GetLastError() == 183 { return; } // already running
-        SetProcessDPIAware();
-        let screen = GetDC(0);
-        let s = GetDeviceCaps(screen, 90) as f32 / 96.0;
-        ReleaseDC(0, screen);
+        CreateMutexW(None, false, w!("HaloIslandSingleInstance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS { return Ok(()); }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
-        let inst = GetModuleHandleW(null());
+        let instance = GetModuleHandleW(None)?;
         let class = wide("HaloIsland");
-        let wc = WNDCLASSW { style: 0, proc_: wndproc, cls_extra: 0, wnd_extra: 0, instance: inst, icon: 0, cursor: LoadCursorW(0, 32512 as *const u16), brush: 0, menu: null(), class: class.as_ptr() };
+        let class = PCWSTR(class.as_ptr());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default()
+        };
         RegisterClassW(&wc);
-
-        let (w, h) = ((CANVAS_W * s) as i32, (CANVAS_H * s) as i32);
-        let origin = POINT { x: (GetSystemMetrics(0) - w) / 2, y: 0 };
-        // layered | topmost | toolwindow | noactivate
-        let hwnd = CreateWindowExW(0x0008_0000 | 0x8 | 0x80 | 0x0800_0000, class.as_ptr(), class.as_ptr(), 0x8000_0000, origin.x, origin.y, w, h, 0, 0, inst, null());
-        assert!(hwnd != 0, "could not create window");
-
-        let face = wide("Segoe UI");
-        let font = |px: f32, weight: i32| CreateFontW(-((px * s).round() as i32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
-        let mask = Canvas::new(w, h);
-        SetBkMode(mask.dc, 1);
-        SetTextColor(mask.dc, 0x00FF_FFFF);
+        let (s, origin) = placement();
+        let canvas = Canvas::new(CANVAS_W, CANVAS_H, s);
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class, w!("Halo Island"), WS_POPUP, origin.x, origin.y, canvas.w, canvas.h, None, None, instance, None)?;
 
         let now = Instant::now();
         let mut app = App {
-            hwnd, s, origin, main: Canvas::new(w, h), mask,
-            fonts: [font(13.0, 400), font(15.0, 600), font(36.0, 600)],
-            w: Spring { x: 200.0, v: 0.0 }, h: Spring { x: 36.0, v: 0.0 },
-            last: now, sampled: now, open: false, hidden: false, hover_since: now, left_since: now,
-            minutes: 25, focus_end: None, focus_total: 1.0, notice: None,
-            time: SYSTEMTIME::default(), battery: None, cpu: 0, ram: 0, prev_cpu: (0, 0),
-            signature: String::new(),
+            hwnd, canvas, origin,
+            w: Spring::new(128.0), h: Spring::new(30.0), y: Spring::new(-26.0),
+            mode: Mode::Hidden, hidden_for_fullscreen: false, click_through: false, interval: 15,
+            start: now, last: now, sampled: now, polled: now,
+            hover_since: None, left_since: now, was_down: false,
+            stats: Default::default(), focus: focus::Focus::new(),
+            media: media::Media::start(), bright: brightness::Brightness::start(),
+            track: None, old_art: None, changed: now, volume: None, brightness: None,
+            notice: None, hover: None, drag: None, drag_seek: None, signature: String::new(),
         };
-        app.sample();
+        app.stats.sample();
         app.render();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
-        ShowWindow(hwnd, 4);
-        SetTimer(hwnd, 1, 15, null());
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd, 1, 15, None);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            TranslateMessage(&msg);
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        let text = wide(&format!("Halo Island could not start:\n{e}"));
+        unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Halo Island"), MB_ICONERROR); }
     }
 }
