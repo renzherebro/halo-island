@@ -1,43 +1,33 @@
-
 name: Build Halo Island
- 
-# Runs by itself on every change you commit to main
+
+# Runs when you publish a release or pre-release
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
- 
-# Needed to create the download on the Releases page
+  release:
+    types: [published]
+
+# Needed to attach the .exe to your release
 permissions:
   contents: write
- 
+
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
+      # Gets the code exactly as it is at the release's tag
       - uses: actions/checkout@v5
- 
+
       - name: Use the latest stable Rust
         run: rustup default stable
- 
+
       - name: Build
         run: cargo build --release
- 
-      - name: Upload
-        uses: actions/upload-artifact@v7
-        with:
-          path: target/release/halo-island.exe
-          archive: false
-          if-no-files-found: error
- 
+
       - name: Test
         run: cargo test --release
- 
-      # Only reached if the build and tests passed
-      - name: Publish the exe on the Releases page
-        if: github.ref == 'refs/heads/main'
+
+      - name: Add the exe to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" target/release/halo-island.exe --target "${{ github.sha }}" --title "Test build ${{ github.run_number }}" --notes "Built automatically from the latest code." --prerelease
- 
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$env:TAG" target/release/halo-island.exe --clobber
