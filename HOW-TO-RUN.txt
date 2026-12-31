@@ -1,9 +1,21 @@
-HALO ISLAND 0.5 - local test build (Windows 10 / 11, 64-bit)
+HALO ISLAND 0.6 - local test build (Windows 10 / 11, 64-bit)
 
 BUILD ON YOUR PC
 1. Install Rust from https://rustup.rs (accept the C++ Build Tools).
 2. Unzip this folder somewhere permanent, then double-click build-release.bat.
 3. Run target\release\halo-island.exe
+
+BROWSER MUSIC (needed for correct details in Brave, Chrome or Edge)
+1. Open brave://extensions (or chrome://extensions, edge://extensions).
+2. Turn on Developer mode, click "Load unpacked", pick the "extension" folder.
+3. Reload your music tab. Leave the folder where it is.
+It reads media details from pages and sends them only to Halo Island on this PC.
+
+BUG 0.6 TEST (not yet passed: run it on your PC)
+[ ] YouTube Music playing, browse many Reels in another tab: title, artist, cover,
+    length and position stay those of YouTube Music
+[ ] Switch tabs; pause and resume; change tracks; previous / next / seek
+[ ] Close the YouTube Music tab: its details disappear within a few seconds
 
 USING IT
 Point at the top centre of the main screen, then click to open.

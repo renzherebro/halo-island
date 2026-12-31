@@ -1,4 +1,5 @@
 //! Windows media session (SMTC) integration on a background thread.
+use crate::bridge::{Bridge, Tab};
 use crate::select::{classify, Info, Kind, Reported, Selector};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,9 @@ impl Media {
         let out = shared.clone();
         std::thread::spawn(move || unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            let bridge = Bridge::start();
+            // The browser tab on screen, if the extension supplied it.
+            let mut tab: Option<(String, i64, f64)> = None;
             let mut manager: Option<Manager> = None;
             let mut art = ArtCache::default();
             let mut preferred = preferred;
@@ -92,28 +96,51 @@ impl Media {
                     Some(Command::Prefer(app)) => preferred = app,
                     // Buttons act on the session shown on screen, not on Windows' "current" one.
                     Some(c) => {
-                        if let Some(s) = &session {
+                        if let Some((browser, id, position)) = &tab {
+                            let (action, value) = match c {
+                                Command::Seek(secs) => ("seek", secs),
+                                Command::Next => ("next", 0.0),
+                                Command::Previous => ("previous", 0.0),
+                                _ => ("toggle", *position),
+                            };
+                            bridge.command(browser, *id, action, value);
+                        } else if let Some(s) = &session {
                             let _ = run(s, c);
                             std::thread::sleep(Duration::from_millis(120));
                         }
                     }
                     None => {}
                 }
-                let found = manager.as_ref().map(sessions).unwrap_or_default();
-                let list: Vec<Info> = found.iter().map(|f| f.1.clone()).collect();
+                let mut found = manager.as_ref().map(sessions).unwrap_or_default();
+                let tabs = bridge.tabs();
+                // A browser shares one Windows session between all its tabs, so once the
+                // extension reports that browser's tabs, the shared session is ignored.
+                let mut list: Vec<Info> = tabs.iter().map(|t| tab_info(t, &found)).collect();
+                found.retain(|f| {
+                    let app = f.1.app.to_lowercase();
+                    !tabs.iter().any(|t| same_browser(&app, &t.browser))
+                });
+                list.extend(found.iter().map(|f| f.1.clone()));
                 let pin = Some(preferred.as_str()).filter(|p| !p.is_empty());
-                let chosen = selector
-                    .update(&list, pin, Instant::now())
-                    .and_then(|key| found.iter().find(|f| f.1.key == key));
+                let key = selector.update(&list, pin, Instant::now());
+                let shown = tabs.iter().find(|t| Some(tab_key(t)) == key);
+                tab = shown.map(|t| (t.browser.clone(), t.id, t.position));
+                let chosen = key
+                    .as_ref()
+                    .and_then(|key| found.iter().find(|f| &f.1.key == key));
                 session = chosen.map(|f| f.0.clone());
                 let mut apps: Vec<String> = list.iter().map(|c| c.app.clone()).collect();
                 apps.sort();
                 apps.dedup();
-                let track = chosen.and_then(|f| {
+                let from_tab = shown.map(|t| {
+                    let info = list.iter().find(|i| i.key == tab_key(t));
+                    tab_track(t, info)
+                });
+                let track = from_tab.or_else(|| chosen.and_then(|f| {
                     let mut t = read(&f.0, &mut art).ok()?;
                     t.video = classify(&f.1) == Kind::Video;
                     Some(t)
-                });
+                }));
                 if let Ok(mut slot) = out.lock() {
                     slot.apps = apps;
                     match track {
@@ -139,6 +166,52 @@ impl Media {
     }
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(c);
+    }
+}
+
+fn same_browser(app: &str, browser: &str) -> bool {
+    // Firefox and others are untouched: the extension only names these three.
+    matches!(browser, "brave" | "chrome" | "msedge") && app.contains(browser)
+}
+
+fn tab_key(t: &Tab) -> String {
+    format!("tab:{}:{}", t.browser, t.id)
+}
+
+fn tab_info(t: &Tab, found: &[(Session, Info)]) -> Info {
+    // Use Windows' app id where there is one, so a chosen "Music source" still matches.
+    let app = found
+        .iter()
+        .find(|f| same_browser(&f.1.app.to_lowercase(), &t.browser))
+        .map_or_else(|| t.browser.clone(), |f| f.1.app.clone());
+    let music_site = t.host.starts_with("music.")
+        || ["open.spotify.com", "soundcloud.com", "listen.tidal.com", "www.deezer.com"].contains(&t.host.as_str());
+    Info {
+        key: tab_key(t),
+        app,
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album: t.album.clone(),
+        reported: if music_site || !t.album.is_empty() { Reported::Music } else { Reported::Video },
+        playing: t.playing,
+        duration: t.duration,
+        current: false,
+    }
+}
+
+fn tab_track(t: &Tab, info: Option<&Info>) -> Track {
+    Track {
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        playing: t.playing,
+        can_seek: t.can_seek,
+        duration: t.duration,
+        position: t.position,
+        rate: t.rate,
+        at: t.at,
+        art: t.art.clone(),
+        app: info.map_or_else(|| t.browser.clone(), |i| i.app.clone()),
+        video: info.is_some_and(|i| classify(i) == Kind::Video),
     }
 }
 
@@ -250,6 +323,12 @@ fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
         if age > 0.0 && age < 86_400.0 {
             position += age * rate;
         }
+    }
+    // If the song changed while we were reading, the timeline may belong to the
+    // other one, so throw this reading away and try again next time.
+    let after = s.TryGetMediaPropertiesAsync()?.get()?;
+    if after.Title()?.to_string() != title || after.Artist()?.to_string() != artist {
+        return Err(windows::core::Error::from(windows::Win32::Foundation::E_PENDING));
     }
     Ok(Track {
         title,

@@ -1,4 +1,13 @@
-# Halo Island: handoff (0.5)
+# Halo Island: handoff (0.6)
+
+## 0.6: wrong media details in browsers (NOT verified on Windows)
+- Cause addressed: Windows gets one shared media session per browser, so it cannot tell tabs
+  apart. `extension/` (MV3) reports each tab separately to src/bridge.rs (127.0.0.1:47653,
+  extension Origin only). While a browser's tabs report, its shared Windows session is ignored.
+- Without the extension the old behaviour remains, apart from discarding a reading if the
+  title changes mid-read.
+- Where the wrong "Djo" metadata came from has not been established.
+- A paused music tab still yields to a playing video (0.5 priority rule, unchanged).
 
 ## Added in 0.5
 - Start with Windows is ON by default, registered at each launch. The config key is now

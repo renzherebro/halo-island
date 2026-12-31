@@ -44,6 +44,10 @@ pub fn classify(i: &Info) -> Kind {
     // Notification sounds and other very short or anonymous audio.
     if i.title.trim().is_empty() && i.artist.trim().is_empty() { return Kind::Ignored; }
     if i.duration > 0.0 && i.duration < 5.0 { return Kind::Ignored; }
+    // A single browser tab from the extension: its kind is already known.
+    if i.key.starts_with("tab:") {
+        return if i.reported == Reported::Music { Kind::Music } else { Kind::Video };
+    }
     if has(&app, &MUSIC_APPS) { return Kind::Music; }
     if has(&app, &VIDEO_APPS) { return Kind::Video; }
     if is_browser(&app) {
@@ -85,8 +89,10 @@ impl Selector {
             }
             s.playing = i.playing;
         }
-        let pin = pinned.and_then(|app| list.iter().filter(|i| i.app == app).max_by_key(|i| i.playing));
-        let best = pin.map(|i| i.key.clone()).or_else(|| self.automatic(list));
+        // A chosen app may have several tabs: apply the same priority inside it.
+        let own: Vec<Info> = list.iter().filter(|i| Some(i.app.as_str()) == pinned).cloned().collect();
+        let pin = self.automatic(&own).or_else(|| own.iter().max_by_key(|i| i.playing).map(|i| i.key.clone()));
+        let best = pin.clone().or_else(|| self.automatic(list));
 
         if best == self.chosen {
             self.candidate = None;
@@ -186,6 +192,25 @@ mod tests {
         sel.update(&[spotify(true), youtube(true)], None, t);
         let r = sel.update(&[spotify(false), youtube(true)], None, t + Duration::from_millis(400));
         assert_eq!(r, key("Spotify.exe"));
+    }
+    fn tab(id: u8, title: &str, music: bool, playing: bool) -> Info {
+        let mut i = s("Brave", title, "Someone", playing);
+        i.key = format!("tab:brave:{id}");
+        i.reported = if music { Reported::Music } else { Reported::Video };
+        i
+    }
+    #[test] fn music_tab_stays_while_other_tabs_change() {
+        let (mut sel, mut t) = (Selector::default(), Instant::now());
+        let song = tab(1, "Song", true, true);
+        for reel in ["One", "End of something", "Instagram reel"] {
+            let list = [song.clone(), tab(2, reel, false, true)];
+            assert_eq!(settle(&mut sel, &mut t, &list), Some("tab:brave:1".into()));
+        }
+    }
+    #[test] fn pinned_browser_still_prefers_its_music_tab() {
+        let list = [tab(1, "Reel", false, true), tab(2, "Song", true, true)];
+        let r = Selector::default().update(&list, Some("Brave"), Instant::now());
+        assert_eq!(r, Some("tab:brave:2".into()));
     }
     #[test] fn pinned_app_wins() {
         let r = Selector::default().update(&[spotify(true), youtube(false)], Some("Chrome"), Instant::now());
