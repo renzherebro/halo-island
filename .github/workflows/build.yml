@@ -20,19 +20,12 @@ jobs:
       - name: Build
         run: cargo build --release
 
-      # One download with everything you need: the app and the browser extension
-      - name: Collect files
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/release/halo-island.exe, HOW-TO-RUN.txt -Destination dist
-          Copy-Item extension -Destination dist -Recurse
-
+      # Only the app, downloaded as a plain .exe (no zip)
       - name: Upload
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: halo-island
-          path: dist/
+          path: target/release/halo-island.exe
+          archive: false
           if-no-files-found: error
 
       # Runs after the upload, so a failing test never costs you the .exe
