@@ -328,7 +328,7 @@ fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
     // other one, so throw this reading away and try again next time.
     let after = s.TryGetMediaPropertiesAsync()?.get()?;
     if after.Title()?.to_string() != title || after.Artist()?.to_string() != artist {
-        return Err(windows::core::Error::from(windows::Win32::Foundation::E_PENDING));
+        return Err(windows::core::Error::from(windows::core::HRESULT(0x8000_000A_u32 as i32)));
     }
     Ok(Track {
         title,
