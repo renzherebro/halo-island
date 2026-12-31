@@ -3,7 +3,6 @@
 #![allow(clippy::too_many_arguments)]
 
 mod audio;
-mod bridge;
 mod brightness;
 mod cpu;
 mod dimmer;

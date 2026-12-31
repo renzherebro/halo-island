@@ -100,6 +100,12 @@ fn blend(dst: &mut u32, c: Rgb, a: f32) {
     *dst = ch(0, c[2]) | ch(8, c[1]) | ch(16, c[0]) | ch(24, 255.0);
 }
 
+// Text is drawn this many times larger and then averaged down. At small sizes
+// Windows otherwise snaps each letter to whole pixels, which makes uneven spacing.
+const SS: i32 = 3;
+/// Tallest text box, in logical units.
+const TEXT_ROWS: f32 = 96.0;
+
 pub struct Canvas {
     main: Surface,
     mask: Surface,
@@ -114,6 +120,7 @@ pub struct Canvas {
 }
 
 fn make_fonts(s: f32) -> [HFONT; 4] {
+    let s = s * SS as f32;
     let face = wide("Segoe UI");
     let font = |px: f32, weight: i32| unsafe {
         CreateFontW(
@@ -129,7 +136,8 @@ impl Canvas {
     pub fn new(lw: f32, lh: f32, s: f32) -> Canvas {
         let (w, h) = ((lw * s).ceil() as i32, (lh * s).ceil() as i32);
         unsafe {
-            let (main, mask) = (Surface::new(w, h), Surface::new(w, h));
+            let main = Surface::new(w, h);
+            let mask = Surface::new(w * SS, (TEXT_ROWS * s).ceil() as i32 * SS);
             SetBkMode(mask.dc, TRANSPARENT);
             SetTextColor(mask.dc, COLORREF(0x00FF_FFFF));
             Canvas {
@@ -429,24 +437,24 @@ impl Canvas {
             return;
         }
         let (a0, a1) = (self.map(x, y), self.map(x + w, y + h));
-        let mut r = RECT {
-            left: a0.0 as i32,
-            top: a0.1 as i32,
-            right: a1.0 as i32,
-            bottom: a1.1 as i32,
-        };
+        let (left, mut top) = (a0.0.round() as i32, a0.1.round() as i32);
+        let (right, bottom) = (a1.0.round() as i32, a1.1.round() as i32);
+        // The box as it fits in the mask; a very tall one keeps the same centre.
+        let rows = (TEXT_ROWS * self.s).ceil() as i32;
+        let (bw, bh) = ((right - left).min(self.w), (bottom - top).min(rows));
+        top += (bottom - top - bh) / 2;
         let (x0, y0, x1, y1) = (
-            r.left.max(0),
-            r.top.max(0),
-            r.right.min(self.w),
-            r.bottom.min(self.h),
+            left.max(0),
+            top.max(0),
+            (left + bw).min(self.w),
+            (top + bh).min(self.h),
         );
         if x1 <= x0 || y1 <= y0 {
             return;
         }
-        let cw = self.w;
-        for j in y0..y1 {
-            self.mask.px()[(j * cw + x0) as usize..(j * cw + x1) as usize].fill(0);
+        let stride = (self.w * SS) as usize;
+        for j in 0..(bh * SS) as usize {
+            self.mask.px()[j * stride..j * stride + (bw * SS) as usize].fill(0);
         }
         let mut t: Vec<u16> = text.encode_utf16().collect();
         let align = match align {
@@ -454,6 +462,7 @@ impl Canvas {
             Align::Center => DT_CENTER,
             Align::Right => DT_RIGHT,
         };
+        let mut r = RECT { left: 0, top: 0, right: bw * SS, bottom: bh * SS };
         unsafe {
             SelectObject(self.mask.dc, if self.k == 1.0 { self.fonts[font as usize] } else { self.zoomed[font as usize] });
             DrawTextW(
@@ -464,11 +473,22 @@ impl Canvas {
             );
             let _ = GdiFlush();
         }
+        let cw = self.w;
         for j in y0..y1 {
             for i in x0..x1 {
-                let k = (j * cw + i) as usize;
-                let cover = (self.mask.px()[k] & 255) as f32 / 255.0;
-                blend(&mut self.main.px()[k], c, cover * a);
+                let (mx, my) = (((i - left) * SS) as usize, ((j - top) * SS) as usize);
+                let mask = self.mask.px();
+                let mut sum = 0;
+                for row in my..my + SS as usize {
+                    let line = &mask[row * stride + mx..row * stride + mx + SS as usize];
+                    sum += line.iter().map(|p| p & 255).sum::<u32>();
+                }
+                if sum == 0 {
+                    continue;
+                }
+                // A slight boost keeps thin light strokes from looking faint.
+                let cover = (sum as f32 / (255 * SS * SS) as f32).powf(0.85);
+                blend(&mut self.main.px()[(j * cw + i) as usize], c, cover * a);
             }
         }
     }
