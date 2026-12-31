@@ -65,7 +65,7 @@ fn blend(dst: &mut u32, c: Rgb, a: f32) {
     *dst = ch(0, c[2]) | ch(8, c[1]) | ch(16, c[0]) | ch(24, 255.0);
 }
 
-pub struct Canvas { main: Surface, mask: Surface, fonts: [HFONT; 4], pub w: i32, pub h: i32, pub s: f32 }
+pub struct Canvas { main: Surface, mask: Surface, fonts: [HFONT; 4], pub w: i32, pub h: i32, pub s: f32, pub theme: [Rgb; 2] }
 
 impl Canvas {
     pub fn new(lw: f32, lh: f32, s: f32) -> Canvas {
@@ -80,7 +80,7 @@ impl Canvas {
                 OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, ANTIALIASED_QUALITY.0 as u32,
                 0, PCWSTR(face.as_ptr()));
             let fonts = [font(11.5, 400), font(13.5, 600), font(16.0, 600), font(26.0, 600)];
-            Canvas { main, mask, fonts, w, h, s }
+            Canvas { main, mask, fonts, w, h, s, theme: [CYAN, VIOLET] }
         }
     }
     pub fn dc(&self) -> HDC { self.main.dc }
@@ -111,12 +111,42 @@ impl Canvas {
         self.shade(x, y, w, h, |px, py| (c, a * (0.5 - sdf(px, py, x, y, w, h, r) * s).clamp(0.0, 1.0)));
     }
 
-    /// Horizontal cyan-to-violet rounded bar.
-    pub fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, a: f32) {
+    pub fn rect_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: [Rgb; 2], a: f32) {
         if a <= 0.0 || w <= 0.0 { return; }
         let s = self.s;
         self.shade(x, y, w, h, |px, py| (
-            mix(CYAN, VIOLET, ((px - x) / w).clamp(0.0, 1.0)),
+            mix(c[0], c[1], ((px - x) / w).clamp(0.0, 1.0)),
+            a * (0.5 - sdf(px, py, x, y, w, h, r) * s).clamp(0.0, 1.0),
+        ));
+    }
+
+    /// Line graph of 0..100 values (newest on the right) with a fading area and grid.
+    pub fn graph(&mut self, values: &[f32], x: f32, y: f32, w: f32, h: f32, c: Rgb, a: f32) {
+        for i in 0..3 { self.rect(x, y + h * i as f32 / 2.0, w, 0.7, 0.0, WHITE, 0.09 * a); }
+        if values.len() < 2 { return; }
+        let step = w / 59.0;
+        let first = x + w - step * (values.len() - 1) as f32;
+        let at = |i: usize| y + h * (1.0 - values[i].clamp(0.0, 100.0) / 100.0);
+        self.shade(x, y, w, h, |px, py| {
+            if px < first { return (c, 0.0); }
+            let t = (px - first) / step;
+            let i = (t as usize).min(values.len() - 2);
+            let top = at(i) + (at(i + 1) - at(i)) * (t - i as f32).clamp(0.0, 1.0);
+            (c, if py >= top { 0.45 * a * (1.0 - (py - top) / h).max(0.0) } else { 0.0 })
+        });
+        for i in 0..values.len() - 1 {
+            let px = first + step * i as f32;
+            self.line(px, at(i), px + step, at(i + 1), 1.6, c, a);
+        }
+    }
+
+    /// Horizontal theme-gradient rounded bar.
+    pub fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        if a <= 0.0 || w <= 0.0 { return; }
+        let s = self.s;
+        let [t0, t1] = self.theme;
+        self.shade(x, y, w, h, |px, py| (
+            mix(t0, t1, ((px - x) / w).clamp(0.0, 1.0)),
             a * (0.5 - sdf(px, py, x, y, w, h, h / 2.0) * s).clamp(0.0, 1.0),
         ));
     }
@@ -130,19 +160,21 @@ impl Canvas {
             let t = (1.0 - sdf(px, py, x, y + 4.0, w, h, r) / 14.0).clamp(0.0, 1.0);
             ([0.0; 3], 0.30 * t * t)
         });
+        let [t0, t1] = self.theme;
         self.shade(x, y, w, h, |px, py| {
             let d = sdf(px, py, x, y, w, h, r) * s;
             let cover = (0.5 - d).clamp(0.0, 1.0);
             let t = ((py - y) / h).clamp(0.0, 1.0);
             let body = mix([15.0, 15.0, 21.0], [6.0, 6.0, 9.0], t);
             let edge = (1.0 - (d + 1.0).abs()).clamp(0.0, 1.0);
-            (mix(body, [72.0, 74.0, 92.0], edge * (1.0 - t * 0.5)), cover * 0.98)
+            (mix(body, mix(t0, t1, ((px - x) / w).clamp(0.0, 1.0)), edge * 0.7), cover * 0.98)
         });
     }
 
     /// Glowing progress ring around the island (Focus Mode).
     pub fn halo(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, progress: f32, a: f32) {
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let [t0, t1] = self.theme;
         self.shade(x - 5.0, y - 5.0, w + 10.0, h + 10.0, |px, py| {
             let d = sdf(px, py, x, y, w, h, r);
             if !(-5.0..=4.0).contains(&d) { return (CYAN, 0.0); }
@@ -151,7 +183,7 @@ impl Canvas {
             let e = (d + 1.0).abs();
             let line = (1.5 - e).clamp(0.0, 1.0);
             let glow = (1.0 - e / 4.0).max(0.0).powi(2) * 0.4;
-            (mix(CYAN, VIOLET, t), a * line.max(glow))
+            (mix(t0, t1, t), a * line.max(glow))
         });
     }
 

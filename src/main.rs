@@ -6,6 +6,7 @@ mod audio;
 mod brightness;
 mod draw;
 mod focus;
+mod gpu;
 mod media;
 mod settings;
 mod system;
@@ -210,6 +211,7 @@ impl App {
             self.track.as_ref().map(|t| (&t.title, &t.artist, t.playing, t.position() as u64, t.duration as u64, t.art.is_some())),
             self.drag_seek, self.focus.minutes);
         let signature = format!("{signature} {} {}", self.page, self.theme);
+        let signature = format!("{signature} {}", self.stats.samples);
         if animating || signature != self.signature {
             self.signature = signature;
             self.render();
@@ -231,12 +233,13 @@ impl App {
         let radius = (ih / 2.0).min(28.0);
         let c = &mut self.canvas;
         c.clear();
+        c.theme = ui::THEMES[self.theme].1;
         c.panel(ix, iy, iw, ih, radius);
         let v = ui::View {
             stats: &self.stats, focus: &self.focus, track: self.track.as_ref(), old_art: self.old_art.as_ref(),
             fade: (self.changed.elapsed().as_secs_f32() / 0.35).min(1.0),
             volume: self.volume, brightness: self.brightness, notice: self.notice.map(|n| n.0),
-            page: self.page, accent: ui::THEMES[self.theme].1,
+            page: self.page, accent: ui::THEMES[self.theme].1[0],
             hover: self.hover, drag_seek: self.drag_seek, clock: self.start.elapsed().as_secs_f32(),
         };
         // Content fades with the shape so nothing pops or spills outside it.

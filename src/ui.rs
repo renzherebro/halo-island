@@ -36,8 +36,13 @@ pub struct View<'a> {
 
 pub const OPEN_H: f32 = 240.0;
 pub const PAGES: [&str; 5] = ["Music", "PC Stats", "Time & Date", "Controls & Focus", "Settings"];
-pub const THEMES: [(&str, [f32; 3]); 6] = [("Ocean Blue", [0.0, 150.0, 240.0]), ("Aurora Purple", [139.0, 92.0, 246.0]),
-    ("Emerald", [16.0, 185.0, 129.0]), ("Crimson", [220.0, 38.0, 74.0]), ("Sunset", [249.0, 115.0, 22.0]), ("Monochrome", [125.0, 125.0, 135.0])];
+pub const THEMES: [(&str, [[f32; 3]; 2]); 6] = [
+    ("Electric Cyan & Violet", [[0.0, 200.0, 245.0], [139.0, 92.0, 246.0]]),
+    ("Ocean Blue", [[6.0, 182.0, 212.0], [37.0, 99.0, 235.0]]),
+    ("Emerald", [[16.0, 185.0, 129.0], [13.0, 148.0, 178.0]]),
+    ("Crimson", [[225.0, 45.0, 75.0], [162.0, 28.0, 120.0]]),
+    ("Sunset", [[245.0, 130.0, 40.0], [219.0, 50.0, 140.0]]),
+    ("Monochrome", [[150.0, 150.0, 158.0], [95.0, 95.0, 105.0]])];
 
 /// Control rectangles of one page, relative to the panel's top-left corner.
 pub fn controls(page: usize) -> Vec<(Hit, [f32; 4])> {
@@ -81,11 +86,11 @@ fn sun(c: &mut Canvas, x: f32, y: f32, a: f32) {
     }
 }
 
-fn slider(c: &mut Canvas, x: f32, y: f32, w: f32, value: f32, accent: [f32; 3], hot: bool, a: f32) {
+fn slider(c: &mut Canvas, x: f32, y: f32, w: f32, value: f32, _accent: [f32; 3], hot: bool, a: f32) {
     let h = if hot { 7.0 } else { 5.0 };
     c.rect(x, y - h / 2.0, w, h, h / 2.0, WHITE, 0.12 * a);
     let fill = w * value.clamp(0.0, 1.0);
-    c.rect(x, y - h / 2.0, fill.max(h), h, h / 2.0, accent, a);
+    c.gradient(x, y - h / 2.0, fill.max(h), h, a);
     if hot { c.rect(x + fill - 6.0, y - 6.0, 12.0, 12.0, 6.0, WHITE, a); }
 }
 
@@ -161,16 +166,37 @@ pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32)
 }
 
 /// Windows 11 style pill slider with its icon inside.
-fn pill(c: &mut Canvas, x: f32, y: f32, value: f32, accent: [f32; 3], hot: bool, label: &str, a: f32) {
+fn pill(c: &mut Canvas, x: f32, y: f32, value: f32, _accent: [f32; 3], hot: bool, label: &str, a: f32) {
     c.rect(x, y, 380.0, 38.0, 19.0, if hot { [52.0, 52.0, 58.0] } else { [40.0, 40.0, 45.0] }, a);
-    c.rect(x, y, (380.0 * value.clamp(0.0, 1.0)).max(38.0), 38.0, 19.0, accent, a);
+    c.gradient(x, y, (380.0 * value.clamp(0.0, 1.0)).max(38.0), 38.0, a);
     c.text(label, x + 310.0, y, 54.0, 38.0, Font::Body, Align::Right, WHITE, a);
 }
 
-fn meter(c: &mut Canvas, x: f32, y: f32, name: &str, percent: f32, accent: [f32; 3], a: f32) {
-    c.text(name, x, y, 100.0, 26.0, Font::Title, Align::Left, WHITE, a);
-    c.text(&format!("{percent:.0}%"), x + 280.0, y, 100.0, 26.0, Font::Title, Align::Right, WHITE, a);
-    slider(c, x, y + 40.0, 380.0, percent / 100.0, accent, false, a);
+fn dashboard(c: &mut Canvas, st: &Stats, x: f32, y: f32, a: f32) {
+    let gb = |b: u64| b as f32 / 1_073_741_824.0;
+    let or_na = |v: Option<u32>, unit: &str| v.map_or("N/A".to_string(), |v| format!("{v}{unit}"));
+    let g = &st.gpu_now;
+    let cards = [
+        ("CPU", st.cpu_name.as_str(), Some(st.cpu), [format!("{} threads", st.threads), "Clock N/A".into(), "Temp N/A".into()]),
+        ("RAM", "System memory", Some(st.ram), [format!("{:.1} GB used", gb(st.memory.0)),
+            format!("{:.1} GB free", gb(st.memory.1.saturating_sub(st.memory.0))), format!("{:.1} GB total", gb(st.memory.1))]),
+        ("GPU", st.gpu_name(), g.usage, [
+            g.memory.map_or("VRAM N/A".into(), |m| format!("{:.1} / {:.0} GB", gb(m.0), gb(m.1))),
+            format!("{}  {}", or_na(g.temp, "\u{b0}C"), or_na(g.watts, " W")), or_na(g.clock, " MHz")]),
+    ];
+    let [t0, t1] = c.theme;
+    for (i, (title, name, percent, lines)) in cards.iter().enumerate() {
+        let cx = x + i as f32 * 129.0;
+        let colour = mix(t0, t1, i as f32 / 2.0);
+        c.rect(cx, y, 122.0, 178.0, 16.0, WHITE, 0.06 * a);
+        c.text(title, cx + 8.0, y + 6.0, 40.0, 24.0, Font::Body, Align::Left, colour, a);
+        c.text(&or_na(*percent, "%"), cx + 44.0, y + 6.0, 70.0, 24.0, Font::Title, Align::Right, WHITE, a);
+        c.text(name, cx + 8.0, y + 32.0, 106.0, 16.0, Font::Small, Align::Left, GRAY, a);
+        c.graph(&st.history[i], cx + 8.0, y + 54.0, 106.0, 58.0, colour, a);
+        for (j, line) in lines.iter().enumerate() {
+            c.text(line, cx + 8.0, y + 120.0 + j as f32 * 18.0, 106.0, 18.0, Font::Small, Align::Left, WHITE, a);
+        }
+    }
 }
 
 /// Content of the expanded panel; `slide` is the page transition offset.
@@ -214,7 +240,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
                 c.triangle([(cx - d * 6.0, my - 7.0), (cx + d * 4.0, my), (cx - d * 6.0, my + 7.0)], WHITE, a);
                 c.rect(cx + d * 5.0 - 1.5, my - 7.0, 3.0, 14.0, 1.0, WHITE, a);
             }
-            c.rect(mx - 20.0, my - 20.0, 40.0, 40.0, 20.0, accent, a);
+            c.gradient(mx - 20.0, my - 20.0, 40.0, 40.0, a);
             if t.playing {
                 c.rect(mx - 6.0, my - 7.0, 4.0, 14.0, 1.0, WHITE, a);
                 c.rect(mx + 2.0, my - 7.0, 4.0, 14.0, 1.0, WHITE, a);
@@ -222,10 +248,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
                 c.triangle([(mx - 4.0, my - 8.0), (mx + 8.0, my), (mx - 4.0, my + 8.0)], WHITE, a);
             }
         }
-        1 => {
-            meter(c, x + PAD, y + 52.0, "CPU", st.cpu as f32, accent, a);
-            meter(c, x + PAD, y + 128.0, "RAM", st.ram as f32, accent, a);
-        }
+        1 => dashboard(c, st, x + PAD, y + 36.0, a),
         2 => {
             let half = if st.time.wHour < 12 { "AM" } else { "PM" };
             c.text(&format!("{} {half}", clock(st)), x, y + 60.0, OPEN_W, 44.0, Font::Clock, Align::Center, WHITE, a);
@@ -262,7 +285,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
                 }
             }
             c.text(&v.focus.label(), x + 218.0, cy - 11.0, 66.0, 22.0, Font::Title, Align::Center, WHITE, a);
-            c.rect(x + 368.0, cy - 15.0, 30.0, 30.0, 15.0, accent, a);
+            c.gradient(x + 368.0, cy - 15.0, 30.0, 30.0, a);
             let bx = x + 383.0;
             if v.focus.running() {
                 c.rect(bx - 5.0, cy - 6.0, 3.5, 12.0, 1.0, WHITE, a);
@@ -272,14 +295,14 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
             }
         }
         _ => {
-            c.text("Accent colour", x + PAD, y + 48.0, 200.0, 20.0, Font::Body, Align::Left, WHITE, a);
+            c.text("Gradient theme", x + PAD, y + 48.0, 200.0, 20.0, Font::Body, Align::Left, WHITE, a);
             for (i, (name, colour)) in THEMES.iter().enumerate() {
                 let cx = x + PAD + i as f32 * 380.0 / 6.0 + 380.0 / 12.0;
-                if *colour == accent {
+                if colour[0] == accent {
                     c.rect(cx - 20.0, y + 82.0, 40.0, 40.0, 20.0, WHITE, a);
                     c.text(name, x, y + 140.0, OPEN_W, 20.0, Font::Body, Align::Center, WHITE, a);
                 }
-                c.rect(cx - 16.0, y + 86.0, 32.0, 32.0, 16.0, *colour, a);
+                c.rect_grad(cx - 16.0, y + 86.0, 32.0, 32.0, 16.0, *colour, a);
             }
         }
     }

@@ -48,3 +48,4 @@ focus start/pause/resume/stop/ring; battery, CPU, RAM, clock; fullscreen hiding;
 Added: five wheel-scrolled pages, slide transition, Music/Controls auto selection, pill sliders, six saved accent presets (src/settings.rs).
 Not done: GPU/NVML, CPU model and temperature, usage graphs, custom colour picker, animation/behaviour settings, start with Windows, completion polish.
 Next: build, fix compile errors, test on Windows, then GPU monitoring.
+Added later (also never built): gradient themes, CPU/RAM/GPU cards with graphs, NVML (src/gpu.rs). Not done: CPU temperature/clock, custom colours, solid style, glow slider, theme preview.
