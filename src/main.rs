@@ -7,6 +7,7 @@ mod brightness;
 mod draw;
 mod focus;
 mod media;
+mod settings;
 mod system;
 mod ui;
 
@@ -72,6 +73,9 @@ struct App {
     notice: Option<(Notice, Instant)>,
     hover: Option<Hit>,
     drag: Option<Hit>,
+    page: usize,
+    slide: Spring,
+    theme: usize,
     drag_seek: Option<f32>,
     signature: String,
 }
@@ -187,14 +191,14 @@ impl App {
         self.hover = if self.mode == Mode::Open && over { self.hit(mx, my) } else { None };
 
         let (tw, th, ty) = match self.mode {
-            Mode::Open => (ui::OPEN_W, ui::open_height(self.track.is_some()), 8.0),
+            Mode::Open => (ui::OPEN_W, ui::OPEN_H, 8.0),
             Mode::Peek => (340.0, 44.0, 8.0),
             Mode::Hidden if self.notice.is_some() => (320.0, 44.0, 8.0),
             // A running focus timer keeps a small indicator on screen.
             Mode::Hidden if self.focus.active() => (150.0, 28.0, 4.0),
             Mode::Hidden => (128.0, 30.0, -26.0),
         };
-        let moving = self.w.step(tw, dt) | self.h.step(th, dt) | self.y.step(ty, dt);
+        let moving = self.w.step(tw, dt) | self.h.step(th, dt) | self.y.step(ty, dt) | self.slide.step(0.0, dt);
 
         let fading = now.duration_since(self.changed) < Duration::from_millis(400);
         let visible = self.mode != Mode::Hidden || self.notice.is_some();
@@ -205,6 +209,7 @@ impl App {
             self.hover.map(|h| h as u8), self.notice.map_or(0, |n| n.0 as u8 + 1),
             self.track.as_ref().map(|t| (&t.title, &t.artist, t.playing, t.position() as u64, t.duration as u64, t.art.is_some())),
             self.drag_seek, self.focus.minutes);
+        let signature = format!("{signature} {} {}", self.page, self.theme);
         if animating || signature != self.signature {
             self.signature = signature;
             self.render();
@@ -231,12 +236,13 @@ impl App {
             stats: &self.stats, focus: &self.focus, track: self.track.as_ref(), old_art: self.old_art.as_ref(),
             fade: (self.changed.elapsed().as_secs_f32() / 0.35).min(1.0),
             volume: self.volume, brightness: self.brightness, notice: self.notice.map(|n| n.0),
+            page: self.page, accent: ui::THEMES[self.theme].1,
             hover: self.hover, drag_seek: self.drag_seek, clock: self.start.elapsed().as_secs_f32(),
         };
         // Content fades with the shape so nothing pops or spills outside it.
-        let open = ((ih - (ui::open_height(self.track.is_some()) - 60.0)) / 55.0).clamp(0.0, 1.0);
+        let open = ((ih - (ui::OPEN_H - 60.0)) / 55.0).clamp(0.0, 1.0);
         let small = (1.0 - (ih - 46.0) / 40.0).clamp(0.0, 1.0) * ((iy + 8.0) / 14.0).clamp(0.0, 1.0);
-        if open > 0.0 { ui::expanded(c, &v, (CANVAS_W - ui::OPEN_W) / 2.0, iy, open); }
+        if open > 0.0 { ui::expanded(c, &v, (CANVAS_W - ui::OPEN_W) / 2.0, iy, self.slide.x, open); }
         if small > 0.0 {
             if self.mode == Mode::Hidden && self.notice.is_none() && self.focus.active() {
                 c.text(&self.focus.label(), ix, iy, iw, ih, draw::Font::Body, draw::Align::Center, draw::CYAN, small);
@@ -264,14 +270,14 @@ impl App {
     fn hit(&self, mx: f32, my: f32) -> Option<Hit> {
         if self.mode != Mode::Open || self.h.x < 200.0 { return None; }
         let (x, y) = (mx - (CANVAS_W - ui::OPEN_W) / 2.0, my - self.y.x);
-        ui::controls(self.track.is_some()).into_iter()
+        ui::controls(self.page).into_iter()
             .find(|(_, r)| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
             .map(|c| c.0)
     }
 
     fn drag_to(&mut self, mx: f32) {
         let Some(hit) = self.drag else { return };
-        let Some((_, r)) = ui::controls(self.track.is_some()).into_iter().find(|c| c.0 == hit) else { return };
+        let Some((_, r)) = ui::controls(self.page).into_iter().find(|c| c.0 == hit) else { return };
         let inset = if hit == Hit::Seek { 0.0 } else { 4.0 };
         let f = ((mx - (CANVAS_W - ui::OPEN_W) / 2.0 - r[0] - inset) / (r[2] - inset * 2.0)).clamp(0.0, 1.0);
         match hit {
@@ -291,6 +297,8 @@ impl App {
         if self.mode != Mode::Open {
             self.mode = Mode::Open;
             self.notice = None;
+            // Music if something is playing, otherwise Controls & Focus.
+            self.page = if self.track.as_ref().is_some_and(|t| t.playing) { 0 } else { 3 };
             return;
         }
         let Some(hit) = self.hit(mx, my) else { return };
@@ -309,6 +317,11 @@ impl App {
             Hit::Plus => self.focus.adjust(5),
             Hit::Focus => self.focus.toggle(),
             Hit::Stop => self.focus.stop(),
+            Hit::Theme => {
+                let x = mx - (CANVAS_W - ui::OPEN_W) / 2.0 - 20.0;
+                self.theme = ((x / (380.0 / 6.0)).max(0.0) as usize).min(5);
+                settings::save(self.theme);
+            }
         }
         if self.drag.is_some() {
             unsafe { SetCapture(self.hwnd); }
@@ -328,7 +341,12 @@ impl App {
         match self.hover {
             Some(Hit::Minus | Hit::Plus | Hit::Focus | Hit::Stop) => self.focus.adjust(d),
             Some(Hit::Bright) => if let Some(b) = self.brightness { self.bright.set(b + d * 5); },
-            _ => if let Some((l, _)) = self.volume { audio::set_level(l + d as f32 * 0.02); },
+            Some(Hit::Volume | Hit::Mute) => if let Some((l, _)) = self.volume { audio::set_level(l + d as f32 * 0.02); },
+            _ if self.mode == Mode::Open && self.drag.is_none() && self.slide.x.abs() < 8.0 => {
+                self.page = (self.page + if up { 4 } else { 1 }) % 5;
+                self.slide = Spring::new(if up { -60.0 } else { 60.0 });
+            }
+            _ => {}
         }
     }
 }
@@ -415,7 +433,7 @@ fn run() -> windows::core::Result<()> {
             stats: Default::default(), focus: focus::Focus::new(),
             media: media::Media::start(), bright: brightness::Brightness::start(),
             track: None, old_art: None, changed: now, volume: None, brightness: None,
-            notice: None, hover: None, drag: None, drag_seek: None, signature: String::new(),
+            notice: None, hover: None, page: 3, slide: Spring::new(0.0), theme: settings::load(), drag: None, drag_seek: None, signature: String::new(),
         };
         app.stats.sample();
         app.render();

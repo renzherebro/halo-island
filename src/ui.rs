@@ -11,7 +11,7 @@ pub const OPEN_W: f32 = 420.0;
 const PAD: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Hit { Prev, Play, Next, Seek, Mute, Volume, Bright, Minus, Plus, Focus, Stop }
+pub enum Hit { Prev, Play, Next, Seek, Mute, Volume, Bright, Minus, Plus, Focus, Stop, Theme }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Notice { Volume, Brightness, Charging, FocusDone, Track }
@@ -28,33 +28,29 @@ pub struct View<'a> {
     pub notice: Option<Notice>,
     pub hover: Option<Hit>,
     pub drag_seek: Option<f32>,
+    pub page: usize,
+    pub accent: [f32; 3],
     /// Seconds since start, for the equaliser animation.
     pub clock: f32,
 }
 
-pub fn open_height(has_track: bool) -> f32 { if has_track { 344.0 } else { 244.0 } }
+pub const OPEN_H: f32 = 240.0;
+pub const PAGES: [&str; 5] = ["Music", "PC Stats", "Time & Date", "Controls & Focus", "Settings"];
+pub const THEMES: [(&str, [f32; 3]); 6] = [("Ocean Blue", [0.0, 150.0, 240.0]), ("Aurora Purple", [139.0, 92.0, 246.0]),
+    ("Emerald", [16.0, 185.0, 129.0]), ("Crimson", [220.0, 38.0, 74.0]), ("Sunset", [249.0, 115.0, 22.0]), ("Monochrome", [125.0, 125.0, 135.0])];
 
-/// Control rectangles of the expanded panel, relative to its top-left corner.
-pub fn controls(has_track: bool) -> Vec<(Hit, [f32; 4])> {
-    let mut v = Vec::new();
-    let top = if has_track {
-        v.push((Hit::Seek, [PAD, 138.0, OPEN_W - PAD * 2.0, 18.0]));
-        v.push((Hit::Prev, [OPEN_W / 2.0 - 70.0, 172.0, 36.0, 32.0]));
-        v.push((Hit::Play, [OPEN_W / 2.0 - 19.0, 169.0, 38.0, 38.0]));
-        v.push((Hit::Next, [OPEN_W / 2.0 + 34.0, 172.0, 36.0, 32.0]));
-        216.0
-    } else { 116.0 };
-    v.push((Hit::Mute, [PAD - 4.0, top, 30.0, 30.0]));
-    v.push((Hit::Volume, [58.0, top, 302.0, 30.0]));
-    v.push((Hit::Bright, [58.0, top + 34.0, 302.0, 30.0]));
-    let y = top + 76.0;
-    v.push((Hit::Minus, [190.0, y + 4.0, 28.0, 28.0]));
-    v.push((Hit::Plus, [284.0, y + 4.0, 28.0, 28.0]));
-    v.push((Hit::Stop, [326.0, y + 2.0, 32.0, 32.0]));
-    v.push((Hit::Focus, [366.0, y + 2.0, 34.0, 32.0]));
-    v
+/// Control rectangles of one page, relative to the panel's top-left corner.
+pub fn controls(page: usize) -> Vec<(Hit, [f32; 4])> {
+    match page {
+        0 => vec![(Hit::Seek, [PAD, 128.0, 380.0, 18.0]), (Hit::Prev, [140.0, 170.0, 36.0, 36.0]),
+            (Hit::Play, [190.0, 168.0, 40.0, 40.0]), (Hit::Next, [244.0, 170.0, 36.0, 36.0])],
+        3 => vec![(Hit::Mute, [PAD, 46.0, 40.0, 38.0]), (Hit::Volume, [PAD, 46.0, 380.0, 38.0]),
+            (Hit::Bright, [PAD, 94.0, 380.0, 38.0]), (Hit::Minus, [190.0, 160.0, 28.0, 28.0]),
+            (Hit::Plus, [284.0, 160.0, 28.0, 28.0]), (Hit::Stop, [326.0, 158.0, 32.0, 32.0]), (Hit::Focus, [366.0, 158.0, 34.0, 32.0])],
+        4 => vec![(Hit::Theme, [PAD, 80.0, 380.0, 44.0])],
+        _ => Vec::new(),
+    }
 }
-
 fn time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
@@ -85,11 +81,11 @@ fn sun(c: &mut Canvas, x: f32, y: f32, a: f32) {
     }
 }
 
-fn slider(c: &mut Canvas, x: f32, y: f32, w: f32, value: f32, hot: bool, a: f32) {
+fn slider(c: &mut Canvas, x: f32, y: f32, w: f32, value: f32, accent: [f32; 3], hot: bool, a: f32) {
     let h = if hot { 7.0 } else { 5.0 };
     c.rect(x, y - h / 2.0, w, h, h / 2.0, WHITE, 0.12 * a);
     let fill = w * value.clamp(0.0, 1.0);
-    c.gradient(x, y - h / 2.0, fill.max(h), h, a);
+    c.rect(x, y - h / 2.0, fill.max(h), h, h / 2.0, accent, a);
     if hot { c.rect(x + fill - 6.0, y - 6.0, 12.0, 12.0, 6.0, WHITE, a); }
 }
 
@@ -118,7 +114,7 @@ fn equaliser(c: &mut Canvas, x: f32, y: f32, playing: bool, t: f32, a: f32) {
 pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32) {
     let cy = y + h / 2.0;
     let level = |c: &mut Canvas, value: f32, label: String| {
-        slider(c, x + 46.0, cy, w - 104.0, value, false, a);
+        slider(c, x + 46.0, cy, w - 104.0, value, v.accent, false, a);
         c.text(&label, x + w - 56.0, y, 42.0, h, Font::Body, Align::Right, WHITE, a);
     };
     match v.notice {
@@ -164,107 +160,127 @@ pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32)
     }
 }
 
-/// Content of the expanded panel.
-pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
+/// Windows 11 style pill slider with its icon inside.
+fn pill(c: &mut Canvas, x: f32, y: f32, value: f32, accent: [f32; 3], hot: bool, label: &str, a: f32) {
+    c.rect(x, y, 380.0, 38.0, 19.0, if hot { [52.0, 52.0, 58.0] } else { [40.0, 40.0, 45.0] }, a);
+    c.rect(x, y, (380.0 * value.clamp(0.0, 1.0)).max(38.0), 38.0, 19.0, accent, a);
+    c.text(label, x + 310.0, y, 54.0, 38.0, Font::Body, Align::Right, WHITE, a);
+}
+
+fn meter(c: &mut Canvas, x: f32, y: f32, name: &str, percent: f32, accent: [f32; 3], a: f32) {
+    c.text(name, x, y, 100.0, 26.0, Font::Title, Align::Left, WHITE, a);
+    c.text(&format!("{percent:.0}%"), x + 280.0, y, 100.0, 26.0, Font::Title, Align::Right, WHITE, a);
+    slider(c, x, y + 40.0, 380.0, percent / 100.0, accent, false, a);
+}
+
+/// Content of the expanded panel; `slide` is the page transition offset.
+pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let st = v.stats;
-    c.text(&clock(st), x + PAD, y + 10.0, 110.0, 32.0, Font::Clock, Align::Left, WHITE, a);
-    let date = format!("{}, {} {}", DAYS[st.time.wDayOfWeek as usize % 7], MONTHS[(st.time.wMonth.max(1) as usize - 1) % 12], st.time.wDay);
-    c.text(&date, x + PAD, y + 40.0, 200.0, 18.0, Font::Small, Align::Left, GRAY, a);
-    let battery = match st.battery { Some((p, true)) => format!("Charging {p}%"), Some((p, false)) => format!("Battery {p}%"), None => "AC power".into() };
-    let green = matches!(st.battery, Some((_, true)));
-    c.text(&battery, x + 220.0, y + 16.0, OPEN_W - 220.0 - PAD, 20.0, Font::Body, Align::Right, if green { GREEN } else { WHITE }, a);
-    c.text(&format!("CPU {}%    RAM {}%", st.cpu, st.ram), x + 220.0, y + 40.0, OPEN_W - 220.0 - PAD, 18.0, Font::Small, Align::Right, GRAY, a);
-
-    let controls = controls(v.track.is_some());
-    let find = |h: Hit| controls.iter().find(|c| c.0 == h).map(|c| c.1);
+    let accent = v.accent;
+    for i in 0..PAGES.len() {
+        let on = i == v.page;
+        c.rect(x + 176.0 + i as f32 * 15.0, y + 222.0, 8.0, 8.0, 4.0, if on { accent } else { WHITE }, a * if on { 1.0 } else { 0.25 });
+    }
+    let a = a * (1.0 - slide.abs() / 80.0).clamp(0.0, 1.0);
+    let x = x + slide;
+    c.text(PAGES[v.page], x + PAD, y + 12.0, 250.0, 20.0, Font::Small, Align::Left, GRAY, a);
     let hot = |h: Hit| v.hover == Some(h);
-    // Hover highlight behind round buttons.
-    for (h, r) in &controls {
-        if !matches!(h, Hit::Seek | Hit::Volume | Hit::Bright) && hot(*h) {
+    for (h, r) in controls(v.page) {
+        if hot(h) && !matches!(h, Hit::Seek | Hit::Volume | Hit::Bright | Hit::Theme | Hit::Mute) {
             c.rect(x + r[0], y + r[1], r[2], r[3], r[2].min(r[3]) / 2.0, WHITE, 0.13 * a);
         }
     }
-
-    if let Some(t) = v.track {
-        cover(c, v, x + PAD, y + 66.0, 64.0, 12.0, a);
-        c.text(&t.title, x + 98.0, y + 76.0, OPEN_W - 98.0 - 52.0, 24.0, Font::Title, Align::Left, WHITE, a * v.fade.max(0.2));
-        c.text(&t.artist, x + 98.0, y + 100.0, OPEN_W - 98.0 - 52.0, 20.0, Font::Small, Align::Left, GRAY, a * v.fade.max(0.2));
-        equaliser(c, x + OPEN_W - PAD - 18.0, y + 98.0, t.playing, v.clock, a);
-        let (pos, frac) = match v.drag_seek {
-            Some(f) => (f as f64 * t.duration, f),
-            None => (t.position(), if t.duration > 0.0 { (t.position() / t.duration) as f32 } else { 0.0 }),
-        };
-        slider(c, x + PAD, y + 147.0, OPEN_W - PAD * 2.0, frac, t.can_seek && (hot(Hit::Seek) || v.drag_seek.is_some()), a);
-        c.text(&time(pos), x + PAD, y + 156.0, 70.0, 16.0, Font::Small, Align::Left, GRAY, a);
-        let total = if t.duration > 0.0 { time(t.duration) } else { "Live".into() };
-        c.text(&total, x + OPEN_W - PAD - 70.0, y + 156.0, 70.0, 16.0, Font::Small, Align::Right, GRAY, a);
-
-        let (mx, my) = (x + OPEN_W / 2.0, y + 188.0);
-        for d in [-1.0f32, 1.0] {
-            let cx = mx + d * 52.0;
-            let tip = |o: f32| if d > 0.0 { [(cx + o - 4.0, my - 7.0), (cx + o + 4.0, my), (cx + o - 4.0, my + 7.0)] }
-                               else { [(cx + o + 4.0, my + 7.0), (cx + o - 4.0, my), (cx + o + 4.0, my - 7.0)] };
-            c.triangle(tip(-3.0), WHITE, a);
-            c.triangle(tip(5.0), WHITE, a);
-        }
-        c.rect(mx - 17.0, my - 17.0, 34.0, 34.0, 17.0, WHITE, 0.95 * a);
-        let ink = [10.0, 10.0, 16.0];
-        if t.playing {
-            c.rect(mx - 6.0, my - 7.0, 4.0, 14.0, 1.0, ink, a);
-            c.rect(mx + 2.0, my - 7.0, 4.0, 14.0, 1.0, ink, a);
-        } else {
-            c.triangle([(mx - 4.0, my - 8.0), (mx + 8.0, my), (mx - 4.0, my + 8.0)], ink, a);
-        }
-    }
-
-    if let Some(r) = find(Hit::Volume) {
-        let cy = y + r[1] + r[3] / 2.0;
-        match v.volume {
-            Some((l, muted)) => {
-                speaker(c, x + 30.0, cy, muted, l, a);
-                slider(c, x + r[0] + 4.0, cy, r[2] - 8.0, if muted { 0.0 } else { l }, hot(Hit::Volume), a);
-                c.text(&format!("{:.0}%", l * 100.0), x + 362.0, cy - 10.0, 38.0, 20.0, Font::Small, Align::Right, GRAY, a);
+    match v.page {
+        0 => {
+            let Some(t) = v.track else {
+                c.text("Nothing is playing", x, y + 90.0, OPEN_W, 30.0, Font::Title, Align::Center, WHITE, a);
+                return;
+            };
+            cover(c, v, x + PAD, y + 42.0, 72.0, 14.0, a);
+            c.text(&t.title, x + 108.0, y + 52.0, 260.0, 24.0, Font::Title, Align::Left, WHITE, a);
+            c.text(&t.artist, x + 108.0, y + 80.0, 260.0, 20.0, Font::Small, Align::Left, GRAY, a);
+            equaliser(c, x + 382.0, y + 78.0, t.playing, v.clock, a);
+            let pos = v.drag_seek.map_or(t.position(), |f| f as f64 * t.duration);
+            let frac = if t.duration > 0.0 { (pos / t.duration) as f32 } else { 0.0 };
+            slider(c, x + PAD, y + 137.0, 380.0, frac, accent, t.can_seek && hot(Hit::Seek), a);
+            c.text(&time(pos), x + PAD, y + 147.0, 70.0, 16.0, Font::Small, Align::Left, GRAY, a);
+            let total = if t.duration > 0.0 { time(t.duration) } else { "Live".into() };
+            c.text(&total, x + 330.0, y + 147.0, 70.0, 16.0, Font::Small, Align::Right, GRAY, a);
+            let (mx, my) = (x + 210.0, y + 188.0);
+            for d in [-1.0f32, 1.0] {
+                let cx = mx + d * 52.0;
+                c.triangle([(cx - d * 6.0, my - 7.0), (cx + d * 4.0, my), (cx - d * 6.0, my + 7.0)], WHITE, a);
+                c.rect(cx + d * 5.0 - 1.5, my - 7.0, 3.0, 14.0, 1.0, WHITE, a);
             }
-            None => c.text("No audio output device", x + r[0], cy - 10.0, r[2], 20.0, Font::Small, Align::Left, GRAY, a),
-        }
-    }
-    if let Some(r) = find(Hit::Bright) {
-        let cy = y + r[1] + r[3] / 2.0;
-        sun(c, x + 30.0, cy, a * if v.brightness.is_some() { 1.0 } else { 0.35 });
-        match v.brightness {
-            Some(b) => {
-                slider(c, x + r[0] + 4.0, cy, r[2] - 8.0, b as f32 / 100.0, hot(Hit::Bright), a);
-                c.text(&format!("{b}%"), x + 362.0, cy - 10.0, 38.0, 20.0, Font::Small, Align::Right, GRAY, a);
-            }
-            None => c.text("Brightness control not supported by this display", x + r[0] + 4.0, cy - 10.0, 340.0, 20.0, Font::Small, Align::Left, GRAY, a),
-        }
-    }
-
-    if let Some(r) = find(Hit::Focus) {
-        let top = y + r[1] - 2.0;
-        let cy = top + 18.0;
-        c.rect(x + PAD, top - 6.0, OPEN_W - PAD * 2.0, 1.0, 0.0, WHITE, 0.08 * a);
-        let state = if v.focus.running() { "Focusing" } else if v.focus.active() { "Paused" } else { "Focus Mode" };
-        c.text(state, x + PAD, cy - 10.0, 120.0, 20.0, Font::Body, Align::Left, WHITE, a);
-        if v.focus.active() {
-            slider(c, x + PAD, cy + 15.0, 120.0, v.focus.fraction(), false, a);
-        } else {
-            for (bx, plus) in [(204.0, false), (298.0, true)] {
-                c.line(x + bx - 5.0, cy, x + bx + 5.0, cy, 1.8, WHITE, a);
-                if plus { c.line(x + bx, cy - 5.0, x + bx, cy + 5.0, 1.8, WHITE, a); }
+            c.rect(mx - 20.0, my - 20.0, 40.0, 40.0, 20.0, accent, a);
+            if t.playing {
+                c.rect(mx - 6.0, my - 7.0, 4.0, 14.0, 1.0, WHITE, a);
+                c.rect(mx + 2.0, my - 7.0, 4.0, 14.0, 1.0, WHITE, a);
+            } else {
+                c.triangle([(mx - 4.0, my - 8.0), (mx + 8.0, my), (mx - 4.0, my + 8.0)], WHITE, a);
             }
         }
-        c.text(&v.focus.label(), x + 218.0, cy - 11.0, 66.0, 22.0, Font::Title, Align::Center, if v.focus.active() { CYAN } else { WHITE }, a);
-        if v.focus.active() { c.rect(x + 336.0, cy - 6.0, 12.0, 12.0, 2.5, WHITE, a); }
-        c.rect(x + 368.0, cy - 15.0, 30.0, 30.0, 15.0, VIOLET, a * if hot(Hit::Focus) { 1.0 } else { 0.85 });
-        let bx = x + 383.0;
-        if v.focus.running() {
-            c.rect(bx - 5.0, cy - 6.0, 3.5, 12.0, 1.0, WHITE, a);
-            c.rect(bx + 1.5, cy - 6.0, 3.5, 12.0, 1.0, WHITE, a);
-        } else {
-            c.triangle([(bx - 3.5, cy - 6.5), (bx + 6.0, cy), (bx - 3.5, cy + 6.5)], WHITE, a);
+        1 => {
+            meter(c, x + PAD, y + 52.0, "CPU", st.cpu as f32, accent, a);
+            meter(c, x + PAD, y + 128.0, "RAM", st.ram as f32, accent, a);
+        }
+        2 => {
+            let half = if st.time.wHour < 12 { "AM" } else { "PM" };
+            c.text(&format!("{} {half}", clock(st)), x, y + 60.0, OPEN_W, 44.0, Font::Clock, Align::Center, WHITE, a);
+            let date = format!("{}, {} {} {}", DAYS[st.time.wDayOfWeek as usize % 7], st.time.wDay, MONTHS[(st.time.wMonth.max(1) as usize - 1) % 12], st.time.wYear);
+            c.text(&date, x, y + 112.0, OPEN_W, 24.0, Font::Body, Align::Center, GRAY, a);
+            let battery = match st.battery { Some((p, true)) => format!("Charging {p}%"), Some((p, false)) => format!("Battery {p}%"), None => "AC power".into() };
+            c.text(&battery, x, y + 160.0, OPEN_W, 20.0, Font::Body, Align::Center, accent, a);
+        }
+        3 => {
+            match v.volume {
+                Some((l, muted)) => {
+                    pill(c, x + PAD, y + 46.0, if muted { 0.0 } else { l }, accent, hot(Hit::Volume), &format!("{:.0}%", l * 100.0), a);
+                    speaker(c, x + 40.0, y + 65.0, muted, l, a);
+                }
+                None => c.text("No audio output device", x + PAD, y + 55.0, 380.0, 20.0, Font::Small, Align::Left, GRAY, a),
+            }
+            match v.brightness {
+                Some(b) => {
+                    pill(c, x + PAD, y + 94.0, b as f32 / 100.0, accent, hot(Hit::Bright), &format!("{b}%"), a);
+                    sun(c, x + 40.0, y + 113.0, a);
+                }
+                None => c.text("Brightness control not supported by this display", x + PAD, y + 103.0, 380.0, 20.0, Font::Small, Align::Left, GRAY, a),
+            }
+            let cy = y + 174.0;
+            let state = if v.focus.running() { "Focusing" } else if v.focus.active() { "Paused" } else { "Focus Mode" };
+            c.text(state, x + PAD, cy - 10.0, 120.0, 20.0, Font::Body, Align::Left, WHITE, a);
+            if v.focus.active() {
+                slider(c, x + PAD, cy + 16.0, 120.0, v.focus.fraction(), accent, false, a);
+                c.rect(x + 336.0, cy - 6.0, 12.0, 12.0, 2.5, WHITE, a);
+            } else {
+                for (bx, plus) in [(204.0, false), (298.0, true)] {
+                    c.line(x + bx - 5.0, cy, x + bx + 5.0, cy, 1.8, WHITE, a);
+                    if plus { c.line(x + bx, cy - 5.0, x + bx, cy + 5.0, 1.8, WHITE, a); }
+                }
+            }
+            c.text(&v.focus.label(), x + 218.0, cy - 11.0, 66.0, 22.0, Font::Title, Align::Center, WHITE, a);
+            c.rect(x + 368.0, cy - 15.0, 30.0, 30.0, 15.0, accent, a);
+            let bx = x + 383.0;
+            if v.focus.running() {
+                c.rect(bx - 5.0, cy - 6.0, 3.5, 12.0, 1.0, WHITE, a);
+                c.rect(bx + 1.5, cy - 6.0, 3.5, 12.0, 1.0, WHITE, a);
+            } else {
+                c.triangle([(bx - 3.5, cy - 6.5), (bx + 6.0, cy), (bx - 3.5, cy + 6.5)], WHITE, a);
+            }
+        }
+        _ => {
+            c.text("Accent colour", x + PAD, y + 48.0, 200.0, 20.0, Font::Body, Align::Left, WHITE, a);
+            for (i, (name, colour)) in THEMES.iter().enumerate() {
+                let cx = x + PAD + i as f32 * 380.0 / 6.0 + 380.0 / 12.0;
+                if *colour == accent {
+                    c.rect(cx - 20.0, y + 82.0, 40.0, 40.0, 20.0, WHITE, a);
+                    c.text(name, x, y + 140.0, OPEN_W, 20.0, Font::Body, Align::Center, WHITE, a);
+                }
+                c.rect(cx - 16.0, y + 86.0, 32.0, 32.0, 16.0, *colour, a);
+            }
         }
     }
 }

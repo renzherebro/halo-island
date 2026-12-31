@@ -43,3 +43,8 @@ focus start/pause/resume/stop/ring; battery, CPU, RAM, clock; fullscreen hiding;
 1. Owner runs the checklist in HOW-TO-RUN.txt; fix what fails first.
 2. Compare the feel with the reference island and tune springs/sizes (main.rs `tick`).
 3. Then consider settings persistence, tray icon, multi-monitor choice.
+
+## 0.3 (untested: written without a Rust compiler, never built)
+Added: five wheel-scrolled pages, slide transition, Music/Controls auto selection, pill sliders, six saved accent presets (src/settings.rs).
+Not done: GPU/NVML, CPU model and temperature, usage graphs, custom colour picker, animation/behaviour settings, start with Windows, completion polish.
+Next: build, fix compile errors, test on Windows, then GPU monitoring.
