@@ -1352,7 +1352,7 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         y + 9.0,
         240.0,
         18.0,
-        Font::Small,
+        Font::Body,
         Align::Center,
         WHITE,
         a,
