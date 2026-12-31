@@ -1,4 +1,4 @@
-HALO ISLAND 0.4 - local test build (Windows 10 / 11, 64-bit)
+HALO ISLAND 0.5 - local test build (Windows 10 / 11, 64-bit)
 
 BUILD ON YOUR PC
 1. Install Rust from https://rustup.rs (accept the C++ Build Tools).
@@ -11,11 +11,14 @@ Scroll to change page, or use the icons at the bottom. Click the date for Time &
 Music: click the app name to choose which app to follow.
 Focus: click the ring to start or pause; scroll on it to change minutes.
 Goals: click "+ Add goal", type, press Enter (Esc cancels).
+Settings page > Panel size: Small, Medium, Normal, Large.
+Playing music is always shown first; a video appears only when no music plays.
 Right-click the island to quit.
 Ctrl+Alt+Shift+D removes all software dimming.
 
 START WITH WINDOWS
-Settings page > Start with Windows. Turn it on after the folder is in its final place.
+It is ON by default. Put the .exe in its final folder before running it.
+Turn it off in Settings > Start with Windows.
 If you move it later, run the program once from the new place.
 Windows itself may wait some seconds after sign-in before it starts startup apps.
 
@@ -31,3 +34,8 @@ TEST CHECKLIST
 [ ] Dimming goes away over fullscreen video and after quitting
 [ ] Focus timer, goals (restart the app: they are still there)
 [ ] PC Stats against Task Manager
+[ ] Each panel size: sharp text; clicks and sliders line up
+[ ] Spotify + Reels, Spotify + YouTube: stays on Spotify
+[ ] Reels / YouTube alone shows the video
+[ ] Start, then pause Spotify over a video: switches to Spotify, then to the video
+[ ] Both paused: the last one used; several browser tabs; Settings > Music source

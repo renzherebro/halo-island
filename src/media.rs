@@ -1,5 +1,5 @@
 //! Windows media session (SMTC) integration on a background thread.
-use crate::select::{choose, Candidate};
+use crate::select::{classify, Info, Kind, Reported, Selector};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ pub struct Track {
     pub art: Option<Arc<Vec<u8>>>,
     /// Windows app id of the session being shown.
     pub app: String,
+    pub video: bool,
 }
 
 impl Track {
@@ -73,7 +74,7 @@ impl Media {
             let mut manager: Option<Manager> = None;
             let mut art = ArtCache::default();
             let mut preferred = preferred;
-            let mut current: Option<(String, String)> = None;
+            let mut selector = Selector::default();
             let mut session: Option<Session> = None;
             let mut missed = 0;
             let mut wait = Duration::ZERO;
@@ -99,18 +100,24 @@ impl Media {
                     None => {}
                 }
                 let found = manager.as_ref().map(sessions).unwrap_or_default();
-                let list: Vec<Candidate> = found.iter().map(|f| f.1.clone()).collect();
-                let held = current.as_ref().map(|c| (c.0.as_str(), c.1.as_str()));
-                session = choose(&list, held, &preferred).map(|i| found[i].0.clone());
+                let list: Vec<Info> = found.iter().map(|f| f.1.clone()).collect();
+                let pin = Some(preferred.as_str()).filter(|p| !p.is_empty());
+                let chosen = selector
+                    .update(&list, pin, Instant::now())
+                    .and_then(|key| found.iter().find(|f| f.1.key == key));
+                session = chosen.map(|f| f.0.clone());
                 let mut apps: Vec<String> = list.iter().map(|c| c.app.clone()).collect();
                 apps.sort();
                 apps.dedup();
-                let track = session.as_ref().and_then(|s| read(s, &mut art).ok());
+                let track = chosen.and_then(|f| {
+                    let mut t = read(&f.0, &mut art).ok()?;
+                    t.video = classify(&f.1) == Kind::Video;
+                    Some(t)
+                });
                 if let Ok(mut slot) = out.lock() {
                     slot.apps = apps;
                     match track {
                         Some(t) => {
-                            current = Some((t.app.clone(), t.title.clone()));
                             slot.track = Some(t);
                             missed = 0;
                         }
@@ -119,7 +126,6 @@ impl Media {
                             missed += 1;
                             if missed > 3 {
                                 slot.track = None;
-                                current = None;
                             }
                         }
                     }
@@ -136,33 +142,45 @@ impl Media {
     }
 }
 
-fn sessions(manager: &Manager) -> Vec<(Session, Candidate)> {
+fn sessions(manager: &Manager) -> Vec<(Session, Info)> {
     let Ok(all) = manager.GetSessions() else {
         return Vec::new();
     };
-    all.into_iter()
-        .filter_map(|s| {
-            let info = s.GetPlaybackInfo().ok()?;
-            let props = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
-            let line = s.GetTimelineProperties().ok()?;
-            let candidate = Candidate {
-                app: s.SourceAppUserModelId().ok()?.to_string(),
-                title: props.Title().map(|v| v.to_string()).unwrap_or_default(),
-                artist: props.Artist().map(|v| v.to_string()).unwrap_or_default(),
-                album: props
-                    .AlbumTitle()
-                    .map(|v| v.to_string())
-                    .unwrap_or_default(),
-                playing: info.PlaybackStatus().is_ok_and(|v| v == Status::Playing),
-                duration: line.EndTime().map(|v| v.Duration).unwrap_or(0).max(0) as f64 / TICKS,
-                music_type: info
-                    .PlaybackType()
-                    .and_then(|v| v.Value())
-                    .is_ok_and(|v| v == windows::Media::MediaPlaybackType::Music),
-            };
-            Some((s, candidate))
-        })
-        .collect()
+    let current = manager
+        .GetCurrentSession()
+        .and_then(|s| s.SourceAppUserModelId())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let mut found: Vec<(Session, Info)> = Vec::new();
+    for s in all {
+        let read = || -> windows::core::Result<Info> {
+            let playback = s.GetPlaybackInfo()?;
+            let props = s.TryGetMediaPropertiesAsync()?.get()?;
+            let line = s.GetTimelineProperties()?;
+            let app = s.SourceAppUserModelId()?.to_string();
+            let index = found.iter().filter(|f| f.1.app == app).count();
+            Ok(Info {
+                key: format!("{app}#{index}"),
+                current: index == 0 && app == current,
+                title: props.Title()?.to_string(),
+                artist: props.Artist()?.to_string(),
+                album: props.AlbumTitle()?.to_string(),
+                reported: match playback.PlaybackType().and_then(|v| v.Value()) {
+                    Ok(windows::Media::MediaPlaybackType::Music) => Reported::Music,
+                    Ok(windows::Media::MediaPlaybackType::Video) => Reported::Video,
+                    _ => Reported::Unknown,
+                },
+                playing: playback.PlaybackStatus()? == Status::Playing,
+                duration: (line.EndTime()?.Duration - line.StartTime()?.Duration).max(0) as f64 / TICKS,
+                app,
+            })
+        };
+        // A session that fails to answer is skipped, not fatal.
+        if let Ok(info) = read() {
+            found.push((s, info));
+        }
+    }
+    found
 }
 
 fn run(s: &Session, c: Command) -> windows::core::Result<()> {
@@ -244,6 +262,7 @@ fn read(s: &Session, cache: &mut ArtCache) -> windows::core::Result<Track> {
         at: Instant::now(),
         art: cache.pixels.clone(),
         app: s.SourceAppUserModelId()?.to_string(),
+        video: false,
     })
 }
 

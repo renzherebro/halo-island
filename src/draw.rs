@@ -108,6 +108,21 @@ pub struct Canvas {
     pub h: i32,
     pub s: f32,
     pub theme: [Rgb; 2],
+    zoomed: [HFONT; 4],
+    zoom: f32,
+    k: f32,
+}
+
+fn make_fonts(s: f32) -> [HFONT; 4] {
+    let face = wide("Segoe UI");
+    let font = |px: f32, weight: i32| unsafe {
+        CreateFontW(
+            -((px * s).round() as i32), 0, 0, 0, weight, 0, 0, 0,
+            DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32,
+            ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(face.as_ptr()),
+        )
+    };
+    [font(11.5, 400), font(13.5, 600), font(16.0, 600), font(26.0, 600)]
 }
 
 impl Canvas {
@@ -117,41 +132,37 @@ impl Canvas {
             let (main, mask) = (Surface::new(w, h), Surface::new(w, h));
             SetBkMode(mask.dc, TRANSPARENT);
             SetTextColor(mask.dc, COLORREF(0x00FF_FFFF));
-            let face = wide("Segoe UI");
-            let font = |px: f32, weight: i32| {
-                CreateFontW(
-                    -((px * s).round() as i32),
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET.0 as u32,
-                    OUT_DEFAULT_PRECIS.0 as u32,
-                    CLIP_DEFAULT_PRECIS.0 as u32,
-                    ANTIALIASED_QUALITY.0 as u32,
-                    0,
-                    PCWSTR(face.as_ptr()),
-                )
-            };
-            let fonts = [
-                font(11.5, 400),
-                font(13.5, 600),
-                font(16.0, 600),
-                font(26.0, 600),
-            ];
             Canvas {
                 main,
                 mask,
-                fonts,
+                fonts: make_fonts(s),
+                zoomed: make_fonts(s),
+                zoom: 1.0,
+                k: 1.0,
                 w,
                 h,
                 s,
                 theme: [CYAN, VIOLET],
             }
         }
+    }
+    /// Scales everything drawn next by `k`, around the top centre of the canvas.
+    pub fn set_zoom(&mut self, k: f32) {
+        self.k = k;
+        if k != 1.0 && k != self.zoom {
+            for f in self.zoomed {
+                unsafe {
+                    let _ = DeleteObject(f);
+                }
+            }
+            self.zoomed = make_fonts(self.s * k);
+            self.zoom = k;
+        }
+    }
+    /// Device position of a logical point.
+    fn map(&self, x: f32, y: f32) -> (f32, f32) {
+        let mid = self.w as f32 / 2.0;
+        (mid + (x * self.s - mid) * self.k, y * self.s * self.k)
     }
     pub fn dc(&self) -> HDC {
         self.main.dc
@@ -161,23 +172,24 @@ impl Canvas {
     }
 
     fn bounds(&self, x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
-        let s = self.s;
+        let (a, b) = (self.map(x, y), self.map(x + w, y + h));
         (
-            ((x * s).floor() as i32 - 1).max(0),
-            ((y * s).floor() as i32 - 1).max(0),
-            (((x + w) * s).ceil() as i32 + 1).min(self.w),
-            (((y + h) * s).ceil() as i32 + 1).min(self.h),
+            (a.0.floor() as i32 - 1).max(0),
+            (a.1.floor() as i32 - 1).max(0),
+            (b.0.ceil() as i32 + 1).min(self.w),
+            (b.1.ceil() as i32 + 1).min(self.h),
         )
     }
 
     /// Runs `f(logical_x, logical_y)` over a logical rectangle and blends the result.
     fn shade(&mut self, x: f32, y: f32, w: f32, h: f32, mut f: impl FnMut(f32, f32) -> (Rgb, f32)) {
         let (x0, y0, x1, y1) = self.bounds(x, y, w, h);
-        let (s, cw) = (self.s, self.w);
+        let (unit, mid, cw) = (self.s * self.k, self.w as f32 / 2.0, self.w);
+        let origin = mid / self.s;
         let px = self.main.px();
         for j in y0..y1 {
             for i in x0..x1 {
-                let (c, a) = f((i as f32 + 0.5) / s, (j as f32 + 0.5) / s);
+                let (c, a) = f(origin + (i as f32 + 0.5 - mid) / unit, (j as f32 + 0.5) / unit);
                 blend(&mut px[(j * cw + i) as usize], c, a);
             }
         }
@@ -187,7 +199,7 @@ impl Canvas {
         if a <= 0.0 || w <= 0.0 || h <= 0.0 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         self.shade(x, y, w, h, |px, py| {
             (
                 c,
@@ -234,7 +246,7 @@ impl Canvas {
         if a <= 0.0 || w <= 0.0 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         let [t0, t1] = self.theme;
         self.shade(x, y, w, h, |px, py| {
             (
@@ -246,7 +258,7 @@ impl Canvas {
 
     /// The island body: soft shadow, dark gradient surface and hairline edge.
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, glow: f32) {
-        let s = self.s;
+        let s = self.s * self.k;
         self.shade(x - 14.0, y - 14.0, w + 28.0, h + 32.0, |px, py| {
             let d = sdf(px, py, x, y, w, h, r) * s;
             if d < -2.0 {
@@ -308,7 +320,7 @@ impl Canvas {
         if a <= 0.0 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         let [t0, t1] = self.theme;
         let outer = radius + width;
         self.shade(
@@ -335,7 +347,7 @@ impl Canvas {
         if a <= 0.0 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         let (dx, dy) = (x2 - x1, y2 - y1);
         let len2 = (dx * dx + dy * dy).max(0.0001);
         self.shade(
@@ -357,7 +369,7 @@ impl Canvas {
         if a <= 0.0 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         let min = (
             p[0].0.min(p[1].0).min(p[2].0),
             p[0].1.min(p[1].1).min(p[2].1),
@@ -382,7 +394,7 @@ impl Canvas {
         if a <= 0.0 || side == 0 || pixels.len() < side * side * 4 {
             return;
         }
-        let s = self.s;
+        let s = self.s * self.k;
         self.shade(x, y, size, size, |px, py| {
             let cover = (0.5 - sdf(px, py, x, y, size, size, r) * s).clamp(0.0, 1.0);
             if cover <= 0.0 {
@@ -416,12 +428,12 @@ impl Canvas {
         if a <= 0.01 || text.is_empty() || w <= 1.0 {
             return;
         }
-        let s = self.s;
+        let (a0, a1) = (self.map(x, y), self.map(x + w, y + h));
         let mut r = RECT {
-            left: (x * s) as i32,
-            top: (y * s) as i32,
-            right: ((x + w) * s) as i32,
-            bottom: ((y + h) * s) as i32,
+            left: a0.0 as i32,
+            top: a0.1 as i32,
+            right: a1.0 as i32,
+            bottom: a1.1 as i32,
         };
         let (x0, y0, x1, y1) = (
             r.left.max(0),
@@ -443,7 +455,7 @@ impl Canvas {
             Align::Right => DT_RIGHT,
         };
         unsafe {
-            SelectObject(self.mask.dc, self.fonts[font as usize]);
+            SelectObject(self.mask.dc, if self.k == 1.0 { self.fonts[font as usize] } else { self.zoomed[font as usize] });
             DrawTextW(
                 self.mask.dc,
                 &mut t,
@@ -464,7 +476,7 @@ impl Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
-        for f in self.fonts {
+        for f in self.fonts.into_iter().chain(self.zoomed) {
             unsafe {
                 let _ = DeleteObject(f);
             }

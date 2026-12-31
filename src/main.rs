@@ -242,7 +242,7 @@ impl App {
         if key(&track) != key(&self.track) {
             self.old_art = self.track.as_ref().and_then(|t| t.art.clone());
             self.changed = now;
-            if track.as_ref().is_some_and(|t| t.playing) {
+            if track.as_ref().is_some_and(|t| t.playing && !t.video) {
                 self.show_notice(Notice::Track, 3.0);
             }
         }
@@ -391,7 +391,7 @@ impl App {
         };
 
         let (tw, th, ty) = match self.mode {
-            Mode::Open => (ui::OPEN_W, ui::OPEN_H, 8.0),
+            Mode::Open => (ui::OPEN_W * self.zoom(), ui::OPEN_H * self.zoom(), 8.0),
             Mode::Peek => (340.0, 44.0, 8.0),
             Mode::Hidden if self.notice.is_some() => (320.0, 44.0, 8.0),
             // A running focus timer keeps a small indicator on screen.
@@ -428,7 +428,7 @@ impl App {
         self.sampler.send_fast(music);
         let animating = moving || fading || music || self.editing.is_some();
         let signature = format!(
-            "{:?}{} {} {:?} {} {} {} {} {:?} {:?} {:?} {} {:?} {:?} {:?}",
+            "{:?}{} {} {:?} {} {} {} {} {:?} {:?} {:?} {} {:?} {:?} {:?} {}",
             self.mode as u8,
             self.live.stats.time.wMinute,
             self.live.stats.time.wHour,
@@ -457,7 +457,8 @@ impl App {
                 self.monitors.len(),
                 self.reset_armed.is_some(),
                 self.startup_failed.load(Ordering::Relaxed)
-            )
+            ),
+            self.cfg.panel_size,
         );
         if animating || signature != self.signature {
             self.signature = signature;
@@ -537,6 +538,7 @@ impl App {
         let (ix, iy, iw, ih) = self.island();
         let radius = (ih / 2.0).min(28.0);
         let light = self.light();
+        let zoom = self.zoom();
         let c = &mut self.canvas;
         c.clear();
         c.theme = ui::colours(&self.cfg);
@@ -571,11 +573,14 @@ impl App {
             clock: self.start.elapsed().as_secs_f32(),
         };
         // Content fades with the shape so nothing pops or spills outside it.
-        let open = ((ih - (ui::OPEN_H - 70.0)) / 65.0).clamp(0.0, 1.0);
+        let open = ((ih - (ui::OPEN_H * zoom - 70.0)) / 65.0).clamp(0.0, 1.0);
         let small =
             (1.0 - (ih - 46.0) / 40.0).clamp(0.0, 1.0) * ((iy + 8.0) / 14.0).clamp(0.0, 1.0);
         if open > 0.0 {
-            ui::expanded(c, &v, (CANVAS_W - ui::OPEN_W) / 2.0, iy, self.slide.x, open);
+            c.set_zoom(zoom);
+            let x = (CANVAS_W - ui::OPEN_W) / 2.0;
+            ui::expanded(c, &v, x, iy / zoom, self.slide.x, open);
+            c.set_zoom(1.0);
         }
         if small > 0.0 {
             if self.mode == Mode::Hidden && self.notice.is_none() && self.focus.active() {
@@ -626,11 +631,21 @@ impl App {
         }
     }
 
+    /// Scale of the open panel.
+    fn zoom(&self) -> f32 {
+        settings::PANEL_SIZES[self.cfg.panel_size].1
+    }
+
+    /// Canvas x to panel x, undoing the panel size.
+    fn local_x(&self, mx: f32) -> f32 {
+        (mx - CANVAS_W / 2.0) / self.zoom() + ui::OPEN_W / 2.0
+    }
+
     fn hit(&self, mx: f32, my: f32) -> Option<Hit> {
-        if self.mode != Mode::Open || self.h.x < ui::OPEN_H - 40.0 {
+        if self.mode != Mode::Open || self.h.x < ui::OPEN_H * self.zoom() - 40.0 {
             return None;
         }
-        let (x, y) = (mx - (CANVAS_W - ui::OPEN_W) / 2.0, my - self.y.x);
+        let (x, y) = (self.local_x(mx), (my - self.y.x) / self.zoom());
         ui::controls(self.page, &self.cfg, self.monitors.len())
             .into_iter()
             .find(|(_, r)| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
@@ -645,7 +660,7 @@ impl App {
         else {
             return;
         };
-        let f = ((mx - (CANVAS_W - ui::OPEN_W) / 2.0 - r[0]) / r[2]).clamp(0.0, 1.0);
+        let f = ((self.local_x(mx) - r[0]) / r[2]).clamp(0.0, 1.0);
         match hit {
             Hit::Volume => self.set_volume(f),
             Hit::Bright => self.set_light(f),
@@ -817,6 +832,7 @@ impl App {
                 c.software_dimming = !c.software_dimming;
                 self.dim();
             }
+            14 => c.panel_size = (c.panel_size + 1) % settings::PANEL_SIZES.len(),
             _ => {
                 if self.reset_armed.take().is_none() {
                     self.reset_armed = Some(Instant::now());
@@ -946,7 +962,7 @@ impl App {
         self.wheel_rest -= notches * 120;
         let d = notches.signum();
         let (mx, _) = self.cursor();
-        let in_goals = self.page == ui::FOCUS && mx - (CANVAS_W - ui::OPEN_W) / 2.0 > 262.0;
+        let in_goals = self.page == ui::FOCUS && self.local_x(mx) > 262.0;
         match self.hover {
             Some(Hit::Ring | Hit::Preset(_) | Hit::Start | Hit::Stop) => {
                 self.focus.adjust(d);

@@ -3,12 +3,12 @@
 use crate::draw::*;
 use crate::focus::Focus;
 use crate::media::{Track, ART};
-use crate::settings::{Config, MAX_GOALS};
+use crate::settings::{Config, MAX_GOALS, PANEL_SIZES};
 use crate::system::Stats;
 use std::sync::Arc;
 
-pub const CANVAS_W: f32 = 600.0;
-pub const CANVAS_H: f32 = 340.0;
+pub const CANVAS_W: f32 = 700.0;
+pub const CANVAS_H: f32 = 365.0;
 pub const OPEN_W: f32 = 540.0;
 pub const OPEN_H: f32 = 270.0;
 
@@ -179,7 +179,7 @@ fn nav_rect(slot: usize, count: usize) -> [f32; 4] {
     [left + slot as f32 * 36.0, 236.0, 36.0, 26.0]
 }
 
-pub const SETTING_COUNT: usize = 15;
+pub const SETTING_COUNT: usize = 16;
 fn setting_rect(i: usize) -> [f32; 4] {
     let (col, row) = (i / 8, i % 8);
     [
@@ -832,6 +832,10 @@ fn music_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         Some(t) => (t.title.as_str(), t.artist.as_str()),
         None => ("Nothing is playing", "Start music in any app"),
     };
+    let artist = match v.track {
+        Some(t) if t.video && artist.is_empty() => "Video",
+        _ => artist,
+    };
     c.text(
         title,
         x + 116.0,
@@ -865,7 +869,19 @@ fn music_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
             "Chosen"
         };
         c.text(
-            &format!("{}  ({how})", app_name(&t.app)),
+            &{
+                // Browsers give no address, so a site is named only when the text says so.
+                let text = format!("{} {}", t.title, t.artist).to_lowercase();
+                let site = ["Instagram", "YouTube", "TikTok", "Facebook"]
+                    .into_iter()
+                    .find(|s| text.contains(&s.to_lowercase()));
+                let name = match site {
+                    Some(site) => format!("{site} in {}", app_name(&t.app)),
+                    None => app_name(&t.app),
+                };
+                let kind = if t.video { "Video \u{b7} " } else { "" };
+                format!("{kind}{name}  ({how})")
+            },
             x + 134.0,
             y + 94.0,
             200.0,
@@ -1294,6 +1310,7 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
         11 => ("Show battery", on(c.show_battery)),
         12 => ("PC statistics", on(c.show_stats)),
         13 => ("Software dimming", on(c.software_dimming)),
+        14 => ("Panel size", PANEL_SIZES[c.panel_size].0.into()),
         _ => (
             "Reset settings",
             if v.reset_armed {

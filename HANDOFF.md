@@ -1,20 +1,32 @@
-# Halo Island: handoff (0.4)
+# Halo Island: handoff (0.5)
+
+## Added in 0.5
+- Start with Windows is ON by default, registered at each launch. The config key is now
+  `autostart`, so an old saved `start_with_windows: false` is ignored once.
+- Media priority (select.rs rewritten): playing music > playing video > last active paused >
+  idle. 900 ms settle before switching. Chat apps, anonymous short browser audio and clips
+  under 5 s are never picked automatically. Manual "Music source" still wins (by app id).
+- Panel size Small/Medium/Normal/Large in Settings (`panel_size` in config.json). Scales
+  only the open panel (`Canvas::set_zoom`; `App::local_x` undoes it for input).
+- Track popups for music only; videos are labelled "Video" with the site when the text names it.
+- Limits: browsers report everything as music and give no URL, so a browser song is detected
+  by album, "- Topic", VEVO, "official audio", "lyric" etc.; other titles count as video.
+  One browser usually exposes one session for all tabs. Some Reels expose nothing useful.
 
 Native Rust Windows "Dynamic Island". Local testing only: the owner does NOT want it published.
 
 ## Verification status
-- Cross-compiled for x86_64-pc-windows-gnu with no warnings. The MSVC build has not been run.
-- 6 tests pass under Wine: media selection (3), settings (2), page rendering (1, temporary, removed).
-- Debug build ran 90 s under Wine with no crash. Screen capture of the layered window was black,
-  so clicking, scrolling and dragging are NOT verified.
-- Nothing has been tested on real Windows. No Windows performance figures exist yet.
-- The owner's three design screenshots were never received. The layout follows the written brief.
+- Cross-compiled release exe for x86_64-pc-windows-gnu (MSVC build not run here).
+- select.rs: 9 tests pass natively (`rustc --edition 2021 --test src/select.rs`).
+  Other tests (settings) were not re-run for 0.5.
+- Nothing has been run on real Windows.
+- The owner's three design screenshots were never received.
 
 ## Architecture
 - main.rs: window, state machine, input, goal typing, settings actions, startup order
-- ui.rs: 540x270 panel; pages Music, Focus, Controls, PC Stats, Settings, plus Time (click the date)
+- ui.rs: 540x270 panel (scalable); pages Music, Focus, Controls, PC Stats, Settings, plus Time (click the date)
 - draw.rs: software renderer (SDF shapes, ring, GDI text)
-- media.rs (thread) + select.rs (pure selection logic with tests)
+- media.rs (thread) + select.rs (pure priority logic with tests)
 - sampler.rs (thread): volume, output peak level, stats. system.rs, cpu.rs, gpu.rs (NVML), audio.rs
 - brightness.rs (thread): WMI for the built-in panel, DDC/CI per monitor
 - dimmer.rs: overlay windows. monitors.rs: display list and built-in panel detection
@@ -25,12 +37,6 @@ Settings -> window -> monitor list and service threads (return immediately) -> f
 Media, NVML, WMI/DDC and artwork all load off the UI thread.
 performance.txt records: visible, interactive, first media, first stats, memory/CPU at 10 s and 70 s.
 Timings are measured from Windows process creation, not from sign-in.
-
-## Media session selection (select.rs)
-Manual choice wins if present. A playing session being followed is kept. A paused one is replaced
-only by a playing session with artist, album or a 30 s+ duration. Discord app ids and titles or
-artists containing "discord" are never picked automatically. Buttons and seek target the shown session.
-Limit: a browser may expose a single session for all its tabs; Windows then decides which tab.
 
 ## Software dimming
 One black layered, click-through, no-activate window per display, only when hardware control was

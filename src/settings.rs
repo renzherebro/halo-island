@@ -31,6 +31,7 @@ pub struct Config {
     pub default_page: usize,
     /// Media app id chosen by hand; empty means automatic.
     pub music_app: String,
+    #[serde(rename = "autostart")]
     pub start_with_windows: bool,
     pub show_battery: bool,
     pub show_stats: bool,
@@ -38,6 +39,8 @@ pub struct Config {
     /// Software dimming level (percent brightness) per display device.
     pub dim: BTreeMap<String, u8>,
     pub focus_minutes: u32,
+    /// Open panel size: index into `PANEL_SIZES`.
+    pub panel_size: usize,
     pub goals: Vec<Goal>,
     /// Day the goal check marks belong to, as yyyymmdd.
     pub goals_day: u32,
@@ -56,12 +59,13 @@ impl Default for Config {
             hover: 1,
             default_page: 0,
             music_app: String::new(),
-            start_with_windows: false,
+            start_with_windows: true,
             show_battery: true,
             show_stats: true,
             software_dimming: true,
             dim: BTreeMap::new(),
             focus_minutes: 25,
+            panel_size: 2,
             goals: Vec::new(),
             goals_day: 0,
         }
@@ -69,6 +73,8 @@ impl Default for Config {
 }
 
 pub const MAX_GOALS: usize = 5;
+pub const PANEL_SIZES: [(&str, f32); 4] =
+    [("Small", 0.8), ("Medium", 0.9), ("Normal", 1.0), ("Large", 1.2)];
 
 impl Config {
     pub fn parse(text: &str) -> Option<Config> {
@@ -78,6 +84,7 @@ impl Config {
         c.bounce = c.bounce.min(2);
         c.hover = c.hover.min(2);
         c.default_page = c.default_page.min(4);
+        c.panel_size = c.panel_size.min(PANEL_SIZES.len() - 1);
         c.focus_minutes = c.focus_minutes.clamp(1, 180);
         c.goals.truncate(MAX_GOALS);
         Some(c)
