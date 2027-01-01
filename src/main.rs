@@ -25,7 +25,7 @@ use settings::{Config, Goal};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use ui::{Hit, Light, Notice, CANVAS_H, CANVAS_W};
 use windows::core::{w, PCWSTR};
@@ -81,6 +81,12 @@ impl Spring {
 }
 
 struct App {
+    /// Filled by the update thread.
+    update_found: Arc<Mutex<Option<update::Release>>>,
+    update: Option<update::Release>,
+    /// "Later" hides the update until the next launch.
+    update_later: bool,
+    update_announced: bool,
     hwnd: HWND,
     canvas: Canvas,
     origin: POINT,
@@ -251,6 +257,16 @@ impl App {
         if self.track.is_some() && !self.marked.1 {
             self.marked.1 = true;
             self.perf.mark("First media information");
+        }
+
+        if self.update.is_none() {
+            self.update = self.update_found.lock().ok().and_then(|u| u.clone());
+        }
+        // Wait for a moment when the popup can actually be seen.
+        let visible = self.mode != Mode::Open && !self.hidden_for_fullscreen;
+        if self.update.is_some() && !self.update_announced && !self.update_later && visible {
+            self.update_announced = true;
+            self.show_notice(Notice::Update, 8.0);
         }
 
         let old_light = self.light();
@@ -429,7 +445,7 @@ impl App {
         self.sampler.send_fast(music);
         let animating = moving || fading || music || self.editing.is_some();
         let signature = format!(
-            "{:?}{} {} {:?} {} {} {} {} {:?} {:?} {:?} {} {:?} {:?} {:?} {}",
+            "{:?}{} {} {:?} {} {} {} {} {:?} {:?} {:?} {} {:?} {:?} {:?} {} {:?}",
             self.mode as u8,
             self.live.stats.time.wMinute,
             self.live.stats.time.wHour,
@@ -460,6 +476,7 @@ impl App {
                 self.startup_failed.load(Ordering::Relaxed)
             ),
             self.cfg.panel_size,
+            (self.update.is_some(), self.update_later),
         );
         if animating || signature != self.signature {
             self.signature = signature;
@@ -565,6 +582,7 @@ impl App {
             peak: self.live.peak,
             notice: self.notice.map(|n| n.0),
             page: self.page,
+            update: self.update.as_ref().filter(|_| !self.update_later),
             nav: self.nav.x,
             editing: self.editing.as_deref(),
             startup_failed: self.startup_failed.load(Ordering::Relaxed),
@@ -676,7 +694,7 @@ impl App {
         }
         self.commit_goal();
         self.page = page;
-        if page != ui::TIME {
+        if page != ui::TIME && page != ui::UPDATE {
             self.chosen_page = Some(page);
         }
         self.slide = Spring::new(if from_right { 60.0 } else { -60.0 });
@@ -865,7 +883,12 @@ impl App {
     fn press(&mut self) {
         let (mx, my) = self.cursor();
         if self.mode != Mode::Open {
+            // Clicking the update popup goes straight to the details.
+            let update = matches!(self.notice, Some((Notice::Update, _)));
             self.open();
+            if update {
+                self.page = ui::UPDATE;
+            }
             return;
         }
         let Some(hit) = self.hit(mx, my) else { return };
@@ -928,6 +951,20 @@ impl App {
             Hit::Shot => self.open_url(w!("ms-screenclip:")),
             Hit::Studio => self.go(ui::SETTINGS, true),
             Hit::Nav(p) => self.go(p, p > self.page),
+            Hit::UpdateBadge => {
+                if self.update.is_some() && !self.update_later {
+                    self.go(ui::UPDATE, true);
+                }
+            }
+            // Download and install come in the next stages.
+            Hit::UpdateNow => {
+                let page = wide(update::PAGE);
+                self.open_url(PCWSTR(page.as_ptr()));
+            }
+            Hit::UpdateLater => {
+                self.update_later = true;
+                self.go(self.chosen_page.unwrap_or(ui::FOCUS), false);
+            }
             Hit::Header => {
                 let target = if self.page == ui::TIME {
                     self.chosen_page.unwrap_or(ui::FOCUS)
@@ -1211,6 +1248,10 @@ fn run() -> windows::core::Result<()> {
             perf: Default::default(),
             marked: (false, false, false),
             signature: String::new(),
+            update_found: Default::default(),
+            update: None,
+            update_later: false,
+            update_announced: false,
         };
         // Already on screen and growing, so the first picture is visible.
         app.w = Spring::new(200.0);
@@ -1221,7 +1262,7 @@ fn run() -> windows::core::Result<()> {
         app.perf = log;
         // Keeps the registry in step with the setting, and fixes the path if the folder moved.
         app.apply_startup();
-        update::check_at_launch();
+        app.update_found = update::check_at_launch();
         // Emergency "remove all dimming" shortcut: Ctrl+Alt+Shift+D.
         let _ = RegisterHotKey(
             hwnd,

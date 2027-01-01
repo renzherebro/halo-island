@@ -1,5 +1,6 @@
 //! Island layout: what each state looks like and where the controls are.
 //! All coordinates are logical pixels.
+use crate::update::Release;
 use crate::draw::*;
 use crate::focus::Focus;
 use crate::media::{Track, ART};
@@ -18,6 +19,8 @@ pub const CONTROLS: usize = 2;
 pub const STATS: usize = 3;
 pub const SETTINGS: usize = 4;
 pub const TIME: usize = 5;
+/// Shown only when a newer version exists; not in the navigation bar.
+pub const UPDATE: usize = 6;
 
 pub const THEMES: [(&str, [[f32; 3]; 2]); 8] = [
     ("Cyan & Violet", [[0.0, 200.0, 245.0], [139.0, 92.0, 246.0]]),
@@ -85,6 +88,9 @@ pub fn app_name(id: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
+    UpdateBadge,
+    UpdateNow,
+    UpdateLater,
     Prev,
     Play,
     Next,
@@ -118,6 +124,7 @@ pub enum Notice {
     Charging,
     FocusDone,
     Track,
+    Update,
 }
 
 /// What the brightness slider is able to do on the chosen display.
@@ -139,6 +146,8 @@ impl Light {
 }
 
 pub struct View<'a> {
+    /// A newer release the user has not postponed.
+    pub update: Option<&'a Release>,
     pub cfg: &'a Config,
     pub stats: &'a Stats,
     pub focus: &'a Focus,
@@ -192,7 +201,11 @@ fn setting_rect(i: usize) -> [f32; 4] {
 
 /// Clickable rectangles of one page, relative to the panel; earlier entries win.
 pub fn controls(page: usize, c: &Config, displays: usize) -> Vec<(Hit, [f32; 4])> {
-    let mut list = vec![(Hit::Header, [190.0, 6.0, 160.0, 22.0])];
+    // The badge does nothing unless there is an update.
+    let mut list = vec![
+        (Hit::Header, [190.0, 6.0, 160.0, 22.0]),
+        (Hit::UpdateBadge, [108.0, 8.0, 64.0, 20.0]),
+    ];
     let order = pages(c);
     list.extend(
         order
@@ -251,6 +264,10 @@ pub fn controls(page: usize, c: &Config, displays: usize) -> Vec<(Hit, [f32; 4])
                 list.push((Hit::Display, [200.0, 210.0, 140.0, 20.0]));
             }
         }
+        UPDATE => list.extend([
+            (Hit::UpdateNow, [150.0, 196.0, 136.0, 30.0]),
+            (Hit::UpdateLater, [298.0, 196.0, 92.0, 30.0]),
+        ]),
         SETTINGS => list.extend((0..SETTING_COUNT).map(|i| (Hit::Setting(i), setting_rect(i)))),
         _ => {}
     }
@@ -536,6 +553,13 @@ pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32)
                 WHITE,
                 a,
             );
+        }
+        Some(Notice::Update) => {
+            if let Some(r) = v.update {
+                c.rect(x + 18.0, cy - 4.0, 8.0, 8.0, 4.0, c.theme[0], a);
+                let label = format!("Update {} available", r.version);
+                c.text(&label, x, y, w, h, Font::Body, Align::Center, WHITE, a);
+            }
         }
         Some(Notice::FocusDone) => c.text(
             "Focus complete. Time for a break.",
@@ -1324,13 +1348,14 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
 }
 
 fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "Music",
         "Focus",
         "Controls",
         "PC Stats",
         "Settings",
         "Time & Date",
+        "Update",
     ];
     c.text(
         NAMES[v.page],
@@ -1343,6 +1368,11 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         GRAY,
         a,
     );
+    if v.update.is_some() && v.page != UPDATE {
+        let lit = if v.hover == Some(Hit::UpdateBadge) { 1.0 } else { 0.8 };
+        c.gradient(x + 108.0, y + 8.0, 64.0, 20.0, lit * a);
+        c.text("Update", x + 108.0, y + 8.0, 64.0, 20.0, Font::Small, Align::Center, WHITE, a);
+    }
     if v.hover == Some(Hit::Header) {
         c.rect(x + 190.0, y + 7.0, 160.0, 22.0, 11.0, WHITE, 0.08 * a);
     }
@@ -1382,6 +1412,29 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
     }
 }
 
+fn update_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
+    let Some(r) = v.update else { return };
+    let title = format!("Version {} is available", r.version);
+    c.text(&title, x + 24.0, y + 36.0, 492.0, 24.0, Font::Title, Align::Left, WHITE, a);
+    let installed = format!("You have {}", crate::update::CURRENT);
+    c.text(&installed, x + 24.0, y + 60.0, 492.0, 18.0, Font::Small, Align::Left, GRAY, a);
+    c.rect(x + 24.0, y + 82.0, 492.0, 106.0, 12.0, WHITE, 0.05 * a);
+    let mut lines = crate::update::note_lines(&r.notes, 78, 5);
+    if lines.is_empty() {
+        lines.push("No release notes.".into());
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let ly = y + 86.0 + i as f32 * 20.0;
+        c.text(line, x + 36.0, ly, 468.0, 20.0, Font::Small, Align::Left, WHITE, a);
+    }
+    let now = if v.hover == Some(Hit::UpdateNow) { 1.0 } else { 0.85 };
+    c.gradient(x + 150.0, y + 196.0, 136.0, 30.0, now * a);
+    c.text("Update Now", x + 150.0, y + 196.0, 136.0, 30.0, Font::Body, Align::Center, WHITE, a);
+    let later = if v.hover == Some(Hit::UpdateLater) { 0.16 } else { 0.08 };
+    c.rect(x + 298.0, y + 196.0, 92.0, 30.0, 15.0, WHITE, later * a);
+    c.text("Later", x + 298.0, y + 196.0, 92.0, 30.0, Font::Body, Align::Center, WHITE, a);
+}
+
 /// Content of the expanded panel; `slide` is the page transition offset.
 pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
     let st = v.stats;
@@ -1399,7 +1452,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         WHITE,
         0.06 * a,
     );
-    if v.page != TIME {
+    if v.page != TIME && v.page != UPDATE {
         c.gradient(
             x + bar[0] + v.nav * 36.0 + 3.0,
             y + bar[1] + 2.0,
@@ -1427,6 +1480,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         MUSIC => music_page(c, v, x, y, a),
         FOCUS => focus_page(c, v, x, y, a),
         CONTROLS => controls_page(c, v, x, y, a),
+        UPDATE => update_page(c, v, x, y, a),
         STATS => dashboard(c, st, x + 24.0, y + 36.0, a),
         SETTINGS => {
             for i in 0..SETTING_COUNT {
