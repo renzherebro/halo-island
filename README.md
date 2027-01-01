@@ -53,7 +53,7 @@ See Halo Island in action.
 
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/7d06ae0d-29d1-4204-af94-78ab4b9c72c9" alt="Halo Island Showcase">
+  <img src="assets/showcase.gif" width="100%" alt="Halo Island Showcase">
 </p>
 
 
