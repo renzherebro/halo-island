@@ -18,6 +18,7 @@ mod settings;
 mod startup;
 mod system;
 mod ui;
+mod update;
 
 use draw::{sdf, wide, Canvas};
 use settings::{Config, Goal};
@@ -1220,6 +1221,7 @@ fn run() -> windows::core::Result<()> {
         app.perf = log;
         // Keeps the registry in step with the setting, and fixes the path if the folder moved.
         app.apply_startup();
+        update::check_at_launch();
         // Emergency "remove all dimming" shortcut: Ctrl+Alt+Shift+D.
         let _ = RegisterHotKey(
             hwnd,
