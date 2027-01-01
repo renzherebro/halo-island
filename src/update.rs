@@ -1,9 +1,13 @@
-//! Looks for a newer stable release on GitHub. Nothing is downloaded or installed yet.
+//! Looks for a newer stable release on GitHub and downloads it. install.rs checks and installs it.
+//! The download is saved as %APPDATA%\HaloIsland\halo-island.download until checked.
 //! Result of the last check: %APPDATA%\HaloIsland\update.txt
 use semver::Version;
 use serde::Deserialize;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 // A plain release file, not the GitHub API, which allows only 60 anonymous calls an hour
@@ -11,7 +15,10 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://github.com/renzherebro/halo-island/releases/latest/download/update.json";
 const DOWNLOADS: &str = "https://github.com/renzherebro/halo-island/releases/download/";
 const ASSET: &str = "halo-island.exe";
-pub const PAGE: &str = "https://github.com/renzherebro/halo-island/releases/latest";
+// Not named .exe, so nothing can run it before it has been checked.
+const SAVED: &str = "halo-island.download";
+/// A connection that sends nothing for this long has failed.
+const STALL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Download {
@@ -90,6 +97,187 @@ pub fn note_lines(notes: &str, width: usize, max: usize) -> Vec<String> {
         }
     }
     out
+}
+
+// ---- download ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Running,
+    Done,
+    Failed(String),
+}
+
+/// One download attempt, shared between its thread and the window.
+pub struct Job {
+    pub total: u64,
+    received: AtomicU64,
+    cancel: AtomicBool,
+    state: Mutex<State>,
+}
+
+impl Job {
+    /// A finished attempt that only carries an error for the update page.
+    pub fn failed(why: String) -> Arc<Job> {
+        Arc::new(Job {
+            total: 0,
+            received: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            state: Mutex::new(State::Failed(why)),
+        })
+    }
+    fn new(total: u64) -> Job {
+        Job {
+            total,
+            received: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            state: Mutex::new(State::Running),
+        }
+    }
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+    pub fn state(&self) -> State {
+        self.state.lock().map_or(State::Running, |s| s.clone())
+    }
+    /// The thread stops shortly afterwards and removes the partial file.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// Whole percent, never above 100.
+pub fn percent(received: u64, total: u64) -> u32 {
+    (received.min(total) as u128 * 100 / total.max(1) as u128) as u32
+}
+
+pub fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
+/// Waits for a Windows operation, giving up when cancelled or stalled.
+macro_rules! wait {
+    ($op:expr, $job:expr) => {{
+        let op = $op;
+        let started = Instant::now();
+        while op.Status().map_err(network)? == AsyncStatus::Started {
+            if $job.cancelled() || started.elapsed() > STALL {
+                let _ = op.Cancel();
+                return Err("the connection stopped responding".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        op.get().map_err(network)?
+    }};
+}
+
+fn network(e: windows::core::Error) -> String {
+    format!("could not download: {}", e.message())
+}
+
+fn receive(release: &Download, job: &Job, file: &mut std::fs::File) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Foundation::{AsyncStatus, Uri};
+    use windows::Storage::Streams::{Buffer, DataReader, InputStreamOptions};
+    use windows::Web::Http::{HttpClient, HttpCompletionOption};
+
+    let client = HttpClient::new().map_err(network)?;
+    let headers = client.DefaultRequestHeaders().map_err(network)?;
+    let agent = HSTRING::from(format!("HaloIsland/{CURRENT}"));
+    headers.UserAgent().map_err(network)?.TryParseAdd(&agent).map_err(network)?;
+    let uri = Uri::CreateUri(&HSTRING::from(release.url.as_str())).map_err(network)?;
+    // Headers only, so the body can be read piece by piece.
+    let response = wait!(
+        client
+            .GetWithOptionAsync(&uri, HttpCompletionOption::ResponseHeadersRead)
+            .map_err(network)?,
+        job
+    );
+    let status = response.StatusCode().map_err(network)?.0;
+    if status != 200 {
+        return Err(format!("GitHub answered {status}"));
+    }
+    let content = response.Content().map_err(network)?;
+    let stream = wait!(content.ReadAsInputStreamAsync().map_err(network)?, job);
+    let buffer = Buffer::Create(64 * 1024).map_err(network)?;
+    let mut received = 0u64;
+    loop {
+        if job.cancelled() {
+            return Err("cancelled".into());
+        }
+        let part = wait!(
+            stream
+                .ReadAsync(&buffer, 64 * 1024, InputStreamOptions::Partial)
+                .map_err(network)?,
+            job
+        );
+        let length = part.Length().map_err(network)? as usize;
+        if length == 0 {
+            break;
+        }
+        received += length as u64;
+        if received > release.size {
+            return Err("the file is larger than expected".into());
+        }
+        let mut bytes = vec![0; length];
+        DataReader::FromBuffer(&part)
+            .and_then(|r| r.ReadBytes(&mut bytes))
+            .map_err(network)?;
+        file.write_all(&bytes).map_err(|e| format!("could not save: {e}"))?;
+        job.received.store(received, Ordering::Relaxed);
+    }
+    if received != release.size {
+        return Err("the download was incomplete".into());
+    }
+    file.sync_all().map_err(|e| format!("could not save: {e}"))
+}
+
+fn save(release: &Download, job: &Job) -> Result<(), String> {
+    // A cancelled attempt may still be finishing: only one uses the file at a time.
+    static FILE: Mutex<()> = Mutex::new(());
+    let _only = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if job.cancelled() {
+        return Err("cancelled".into());
+    }
+    let dir = crate::settings::folder().ok_or("no folder to save in")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not save: {e}"))?;
+    let path: PathBuf = dir.join(SAVED);
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("could not save: {e}"))?;
+    let mut result = receive(release, job, &mut file);
+    drop(file);
+    if result.is_ok() && !job.cancelled() {
+        // The SHA-256 check happens here, before anything is renamed or run.
+        result = crate::install::prepare(&path, &release.sha256);
+    }
+    if job.cancelled() {
+        result = Err("cancelled".into());
+    }
+    // On success the checked copy is already beside the program.
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Downloads on its own thread. The returned job reports progress and can be cancelled.
+pub fn start_download(release: Download) -> Arc<Job> {
+    let job = Arc::new(Job::new(release.size));
+    let shared = job.clone();
+    std::thread::spawn(move || {
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let state = match save(&release, &shared) {
+            Ok(()) => State::Done,
+            Err(e) => State::Failed(e),
+        };
+        if let Ok(mut slot) = shared.state.lock() {
+            *slot = state;
+        }
+    });
+    job
 }
 
 // ---- network ----
@@ -194,6 +382,15 @@ mod tests {
     fn notes_become_short_plain_lines() {
         assert_eq!(note_lines("## \u{1F4E5} New\n\n- **Faster** start", 40, 6), ["\u{1F4E5} New", "\u{2022} Faster start"]);
         assert_eq!(note_lines("one two three four", 9, 2), ["one two", "three \u{2026}"]);
+    }
+
+    #[test]
+    fn progress_stays_within_bounds() {
+        assert_eq!(percent(0, 200), 0);
+        assert_eq!(percent(199, 200), 99);
+        assert_eq!(percent(300, 200), 100);
+        assert_eq!(percent(5, 0), 0);
+        assert_eq!(megabytes(984_064), "0.9 MB");
     }
 
     #[test]

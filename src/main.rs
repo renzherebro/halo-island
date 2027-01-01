@@ -9,6 +9,7 @@ mod dimmer;
 mod draw;
 mod focus;
 mod gpu;
+mod install;
 mod media;
 mod monitors;
 mod perf;
@@ -84,6 +85,12 @@ struct App {
     /// Filled by the update thread.
     update_found: Arc<Mutex<Option<update::Release>>>,
     update: Option<update::Release>,
+    /// The current or last download attempt.
+    download: Option<Arc<update::Job>>,
+    /// Why the last install failed, until the update page can show it.
+    update_error: Option<String>,
+    /// Set once the app has run long enough to count as started.
+    confirmed: bool,
     /// "Later" hides the update until the next launch.
     update_later: bool,
     update_announced: bool,
@@ -262,6 +269,11 @@ impl App {
         if self.update.is_none() {
             self.update = self.update_found.lock().ok().and_then(|u| u.clone());
         }
+        if self.update.is_some() {
+            if let Some(why) = self.update_error.take() {
+                self.download = Some(update::Job::failed(why));
+            }
+        }
         // Wait for a moment when the popup can actually be seen.
         let visible = self.mode != Mode::Open && !self.hidden_for_fullscreen;
         if self.update.is_some() && !self.update_announced && !self.update_later && visible {
@@ -309,6 +321,28 @@ impl App {
         self.live = live;
     }
 
+    /// Once the download is checked, hands over to the updater and quits.
+    fn install_update(&mut self) -> bool {
+        if !self.download.as_ref().is_some_and(|j| j.state() == update::State::Done) {
+            return false;
+        }
+        let Some(file) = self.update.as_ref().and_then(|r| r.download.as_ref()) else {
+            return false;
+        };
+        match install::launch(&file.sha256) {
+            Ok(()) => {
+                self.download = None;
+                self.shut_down();
+                unsafe { PostQuitMessage(0) };
+                true
+            }
+            Err(why) => {
+                self.download = Some(update::Job::failed(why));
+                false
+            }
+        }
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
@@ -318,6 +352,13 @@ impl App {
             self.perf.mark("Interactive (first input check)");
         }
 
+        if !self.confirmed && now.duration_since(self.start) >= Duration::from_secs(3) {
+            self.confirmed = true;
+            install::started();
+        }
+        if self.install_update() {
+            return;
+        }
         self.receive();
         if now.duration_since(self.polled) >= Duration::from_millis(150) {
             self.polled = now;
@@ -476,7 +517,11 @@ impl App {
                 self.startup_failed.load(Ordering::Relaxed)
             ),
             self.cfg.panel_size,
-            (self.update.is_some(), self.update_later),
+            (
+                self.update.is_some(),
+                self.update_later,
+                self.download.as_ref().map(|j| (j.state(), update::percent(j.received(), j.total)))
+            ),
         );
         if animating || signature != self.signature {
             self.signature = signature;
@@ -583,6 +628,7 @@ impl App {
             notice: self.notice.map(|n| n.0),
             page: self.page,
             update: self.update.as_ref().filter(|_| !self.update_later),
+            download: self.download.as_ref().map(|j| (j.state(), j.received(), j.total)),
             nav: self.nav.x,
             editing: self.editing.as_deref(),
             startup_failed: self.startup_failed.load(Ordering::Relaxed),
@@ -956,12 +1002,26 @@ impl App {
                     self.go(ui::UPDATE, true);
                 }
             }
-            // Download and install come in the next stages.
+            // Download, check, install and restart: no further clicks.
             Hit::UpdateNow => {
-                let page = wide(update::PAGE);
-                self.open_url(PCWSTR(page.as_ptr()));
+                let file = self.update.as_ref().and_then(|r| r.download.clone());
+                match (file, self.download.as_ref().map(|j| j.state())) {
+                    (_, Some(update::State::Running | update::State::Done)) => {}
+                    (Some(file), _) => self.download = Some(update::start_download(file)),
+                    (None, _) => {
+                        let why = "No verified file yet. Restart to check again.";
+                        self.download = Some(update::Job::failed(why.into()));
+                    }
+                }
             }
+            // "Cancel" while downloading, otherwise "Later".
             Hit::UpdateLater => {
+                if self.download.as_ref().is_some_and(|j| j.state() == update::State::Running) {
+                    if let Some(job) = self.download.take() {
+                        job.cancel();
+                    }
+                    return;
+                }
                 self.update_later = true;
                 self.go(self.chosen_page.unwrap_or(ui::FOCUS), false);
             }
@@ -1250,6 +1310,9 @@ fn run() -> windows::core::Result<()> {
             signature: String::new(),
             update_found: Default::default(),
             update: None,
+            download: None,
+            update_error: install::take_error(),
+            confirmed: false,
             update_later: false,
             update_announced: false,
         };
@@ -1283,6 +1346,10 @@ fn run() -> windows::core::Result<()> {
 }
 
 fn main() {
+    // Started as the updater: replace the program, then leave.
+    if install::run_if_helper() {
+        return;
+    }
     if let Err(e) = run() {
         let text = wide(&format!("Halo Island could not start:\n{e}"));
         unsafe {

@@ -39,3 +39,14 @@ TEST CHECKLIST
 [ ] Reels / YouTube alone shows the video
 [ ] Start, then pause Spotify over a video: switches to Spotify, then to the video
 [ ] Both paused: the last one used; several browser tabs; Settings > Music source
+
+AUTO-UPDATE TEST (needs two releases)
+1. Publish v0.9.0 from this code. Download that .exe once by hand into a normal folder.
+2. Publish a higher tag, v0.9.1. Restart the 0.9.0 app and wait for the popup.
+[ ] Update Now: progress bar, then the app closes and reopens by itself
+[ ] Update page is gone; %APPDATA%\HaloIsland\update.txt shows "Installed 0.9.1"
+[ ] halo-island.exe.old is beside the .exe; settings and goals are unchanged
+[ ] Cancel during a download; disconnect the network during a download
+[ ] Edit a release's update.json with a wrong sha256: error shown, app stays open
+[ ] Publish a higher release whose .exe exits at once (with matching update.json):
+    the old version comes back and the update page says so

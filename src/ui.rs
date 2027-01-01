@@ -1,6 +1,6 @@
 //! Island layout: what each state looks like and where the controls are.
 //! All coordinates are logical pixels.
-use crate::update::Release;
+use crate::update::{self, Release};
 use crate::draw::*;
 use crate::focus::Focus;
 use crate::media::{Track, ART};
@@ -148,6 +148,8 @@ impl Light {
 pub struct View<'a> {
     /// A newer release the user has not postponed.
     pub update: Option<&'a Release>,
+    /// State, bytes received and bytes expected.
+    pub download: Option<(update::State, u64, u64)>,
     pub cfg: &'a Config,
     pub stats: &'a Stats,
     pub focus: &'a Focus,
@@ -1428,11 +1430,44 @@ fn update_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         c.text(line, x + 36.0, ly, 468.0, 20.0, Font::Small, Align::Left, WHITE, a);
     }
     let now = if v.hover == Some(Hit::UpdateNow) { 1.0 } else { 0.85 };
-    c.gradient(x + 150.0, y + 196.0, 136.0, 30.0, now * a);
-    c.text("Update Now", x + 150.0, y + 196.0, 136.0, 30.0, Font::Body, Align::Center, WHITE, a);
     let later = if v.hover == Some(Hit::UpdateLater) { 0.16 } else { 0.08 };
+    let mut primary = "Update Now";
+    let mut secondary = "Later";
+    match &v.download {
+        Some((update::State::Running, received, total)) => {
+            // The bar takes the place of the first button; only Cancel stays.
+            let percent = update::percent(*received, *total);
+            let label = format!(
+                "Downloading {percent}%  ({} of {})",
+                update::megabytes(*received),
+                update::megabytes(*total)
+            );
+            c.text(&label, x + 60.0, y + 190.0, 226.0, 20.0, Font::Small, Align::Left, WHITE, a);
+            c.rect(x + 60.0, y + 214.0, 226.0, 8.0, 4.0, WHITE, 0.12 * a);
+            if percent > 0 {
+                let width = (226.0 * percent as f32 / 100.0).max(8.0);
+                c.gradient(x + 60.0, y + 214.0, width, 8.0, a);
+            }
+            primary = "";
+            secondary = "Cancel";
+        }
+        Some((update::State::Done, ..)) => {
+            let note = "Installing. Halo Island will restart.";
+            c.text(note, x + 150.0, y + 60.0, 366.0, 18.0, Font::Small, Align::Right, WHITE, a);
+            primary = "";
+        }
+        Some((update::State::Failed(why), ..)) => {
+            c.text(why, x + 150.0, y + 60.0, 366.0, 18.0, Font::Small, Align::Right, WHITE, a);
+            primary = "Try Again";
+        }
+        None => {}
+    }
+    if !primary.is_empty() {
+        c.gradient(x + 150.0, y + 196.0, 136.0, 30.0, now * a);
+        c.text(primary, x + 150.0, y + 196.0, 136.0, 30.0, Font::Body, Align::Center, WHITE, a);
+    }
     c.rect(x + 298.0, y + 196.0, 92.0, 30.0, 15.0, WHITE, later * a);
-    c.text("Later", x + 298.0, y + 196.0, 92.0, 30.0, Font::Body, Align::Center, WHITE, a);
+    c.text(secondary, x + 298.0, y + 196.0, 92.0, 30.0, Font::Body, Align::Center, WHITE, a);
 }
 
 /// Content of the expanded panel; `slide` is the page transition offset.
