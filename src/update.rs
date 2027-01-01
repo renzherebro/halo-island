@@ -313,7 +313,17 @@ fn check() -> Result<Option<Release>, String> {
     newer_release(&fetch()?, CURRENT)
 }
 
+/// Why the latest check failed, for the Updates page; empty after a good one.
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+pub fn last_error() -> String {
+    LAST_ERROR.lock().map_or_else(|_| String::new(), |e| e.clone())
+}
+
 fn record(result: &Result<Option<Release>, String>) {
+    if let Ok(mut last) = LAST_ERROR.lock() {
+        *last = result.as_ref().err().map_or("", |e| explain(e)).to_string();
+    }
     let text = match result {
         Ok(None) => format!("Installed {CURRENT}. Up to date.\n"),
         Ok(Some(r)) => {
@@ -358,6 +368,67 @@ pub fn check_at_launch() -> Arc<Mutex<Option<Release>>> {
     found
 }
 
+pub type CheckSlot = Arc<Mutex<Option<Result<Option<Release>, String>>>>;
+
+/// A check asked for by the user: no delay, and the answer includes failures.
+pub fn check_now() -> CheckSlot {
+    let slot = CheckSlot::default();
+    let out = slot.clone();
+    std::thread::spawn(move || {
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let result = check();
+        record(&result);
+        if let Ok(mut out) = out.lock() {
+            *out = Some(result);
+        }
+    });
+    slot
+}
+
+/// Technical reasons as plain sentences. Messages that are already plain pass through.
+pub fn explain(why: &str) -> &str {
+    let has = |part: &str| why.contains(part);
+    if has("could not connect") || has("could not download") || has("stopped responding") {
+        "No internet, or GitHub could not be reached."
+    } else if has("answered 403") || has("answered 429") {
+        "GitHub is busy. Please try again later."
+    } else if has("answered") {
+        "GitHub is not available right now."
+    } else if has("no update information") {
+        "The latest release has no update information."
+    } else if has("unexpected reply") || has("is not a version") {
+        "The update information could not be read."
+    } else if has("could not save") {
+        "Could not save. Check your free disk space."
+    } else if has("incomplete") || has("larger than expected") {
+        "The download was damaged. Please try again."
+    } else {
+        why
+    }
+}
+
+/// history.txt with this version added, or None when it is already the latest entry.
+fn with_version(text: &str, version: &str, date: &str) -> Option<String> {
+    let latest = text.lines().last().and_then(|l| l.split('\t').next());
+    (latest != Some(version)).then(|| format!("{}{version}\t{date}\n", text))
+}
+
+/// Records the running version once it is known to work, and returns the newest entries first.
+pub fn history(date: &str) -> Vec<String> {
+    let Some(path) = crate::settings::folder().map(|f| f.join("history.txt")) else {
+        return Vec::new();
+    };
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(longer) = with_version(&text, CURRENT, date) {
+        text = longer;
+        let _ = std::fs::write(&path, &text);
+    }
+    text.lines().rev().take(5).map(|l| l.replace('\t', "   installed ")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +453,15 @@ mod tests {
     fn notes_become_short_plain_lines() {
         assert_eq!(note_lines("## \u{1F4E5} New\n\n- **Faster** start", 40, 6), ["\u{1F4E5} New", "\u{2022} Faster start"]);
         assert_eq!(note_lines("one two three four", 9, 2), ["one two", "three \u{2026}"]);
+    }
+
+    #[test]
+    fn history_adds_each_new_version_once() {
+        let one = with_version("", "0.8.0", "2027-01-02").unwrap();
+        assert!(with_version(&one, "0.8.0", "2027-01-03").is_none());
+        assert_eq!(with_version(&one, "0.9.0", "2027-02-01").unwrap().lines().count(), 2);
+        assert_eq!(explain("could not connect: x"), "No internet, or GitHub could not be reached.");
+        assert_eq!(explain("Cannot write to the app's folder."), "Cannot write to the app's folder.");
     }
 
     #[test]

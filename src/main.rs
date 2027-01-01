@@ -94,6 +94,11 @@ struct App {
     /// "Later" hides the update until the next launch.
     update_later: bool,
     update_announced: bool,
+    /// A manual check in progress, and its outcome in words.
+    checking: Option<update::CheckSlot>,
+    check_status: String,
+    history: Vec<String>,
+    notes_scroll: usize,
     hwnd: HWND,
     canvas: Canvas,
     origin: POINT,
@@ -266,6 +271,24 @@ impl App {
             self.perf.mark("First media information");
         }
 
+        let answer = self.checking.as_ref().and_then(|s| s.lock().ok().and_then(|mut s| s.take()));
+        if let Some(result) = answer {
+            self.checking = None;
+            self.check_status = match result {
+                Ok(None) => "Halo Island is up to date.".into(),
+                Ok(Some(r)) => {
+                    let text = format!("Version {} is available. Press Update above.", r.version);
+                    // A download in progress keeps the release it started with.
+                    if self.download.is_none() {
+                        self.update = Some(r);
+                    }
+                    self.update_later = false;
+                    self.update_announced = true;
+                    text
+                }
+                Err(why) => update::explain(&why).to_string(),
+            };
+        }
         if self.update.is_none() {
             self.update = self.update_found.lock().ok().and_then(|u| u.clone());
         }
@@ -355,6 +378,8 @@ impl App {
         if !self.confirmed && now.duration_since(self.start) >= Duration::from_secs(3) {
             self.confirmed = true;
             install::started();
+            let t = self.live.stats.time;
+            self.history = update::history(&format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay));
         }
         if self.install_update() {
             return;
@@ -520,6 +545,7 @@ impl App {
             (
                 self.update.is_some(),
                 self.update_later,
+                (self.notes_scroll, &self.check_status, self.history.len(), self.cfg.auto_update, update::last_error()),
                 self.download.as_ref().map(|j| (j.state(), update::percent(j.received(), j.total)))
             ),
         );
@@ -612,6 +638,12 @@ impl App {
             [0.0, 0.09, 0.18, 0.3][self.cfg.glow as usize]
         };
         c.panel(ix, iy, iw, ih, radius, glow);
+        let shown_status = match self.check_status.as_str() {
+            "" if !update::last_error().is_empty() => update::last_error(),
+            "" if self.cfg.auto_update => "Automatic checks are on.".into(),
+            "" => "Automatic checks are off.".into(),
+            s => s.into(),
+        };
         let v = ui::View {
             cfg: &self.cfg,
             stats: &self.live.stats,
@@ -628,6 +660,9 @@ impl App {
             notice: self.notice.map(|n| n.0),
             page: self.page,
             update: self.update.as_ref().filter(|_| !self.update_later),
+            check_status: &shown_status,
+            history: &self.history,
+            notes_scroll: self.notes_scroll,
             download: self.download.as_ref().map(|j| (j.state(), j.received(), j.total)),
             nav: self.nav.x,
             editing: self.editing.as_deref(),
@@ -740,7 +775,7 @@ impl App {
         }
         self.commit_goal();
         self.page = page;
-        if page != ui::TIME && page != ui::UPDATE {
+        if page != ui::TIME && page != ui::UPDATE && page != ui::UPDATES {
             self.chosen_page = Some(page);
         }
         self.slide = Spring::new(if from_right { 60.0 } else { -60.0 });
@@ -898,6 +933,12 @@ impl App {
                 self.dim();
             }
             14 => c.panel_size = (c.panel_size + 1) % settings::PANEL_SIZES.len(),
+            16 => {
+                self.check_for_updates();
+                return self.go(ui::UPDATES, true);
+            }
+            17 => c.auto_update = !c.auto_update,
+            18 => return self.go(ui::UPDATES, true),
             _ => {
                 if self.reset_armed.take().is_none() {
                     self.reset_armed = Some(Instant::now());
@@ -918,6 +959,14 @@ impl App {
         self.changed_settings();
     }
 
+    fn check_for_updates(&mut self) {
+        if self.checking.is_none() {
+            self.check_status = "Checking…".into();
+            self.notes_scroll = 0;
+            self.checking = Some(update::check_now());
+        }
+    }
+
     fn open_url(&mut self, target: PCWSTR) {
         self.close();
         self.mode = Mode::Hidden;
@@ -933,7 +982,8 @@ impl App {
             let update = matches!(self.notice, Some((Notice::Update, _)));
             self.open();
             if update {
-                self.page = ui::UPDATE;
+                // With no release to show, this is a failed install: show why.
+                self.page = if self.update.is_some() { ui::UPDATE } else { ui::UPDATES };
             }
             return;
         }
@@ -997,6 +1047,7 @@ impl App {
             Hit::Shot => self.open_url(w!("ms-screenclip:")),
             Hit::Studio => self.go(ui::SETTINGS, true),
             Hit::Nav(p) => self.go(p, p > self.page),
+            Hit::CheckNow => self.check_for_updates(),
             Hit::UpdateBadge => {
                 if self.update.is_some() && !self.update_later {
                     self.go(ui::UPDATE, true);
@@ -1058,6 +1109,13 @@ impl App {
             return;
         }
         self.wheel_rest -= notches * 120;
+        // On the update page the wheel reads the release notes.
+        if self.mode == Mode::Open && self.page == ui::UPDATE {
+            let lines = self.update.as_ref().map_or(0, |r| update::note_lines(&r.notes, 78, 200).len());
+            let max = lines.saturating_sub(5) as i32;
+            self.notes_scroll = (self.notes_scroll as i32 - notches).clamp(0, max) as usize;
+            return;
+        }
         let d = notches.signum();
         let (mx, _) = self.cursor();
         let in_goals = self.page == ui::FOCUS && self.local_x(mx) > 262.0;
@@ -1315,6 +1373,10 @@ fn run() -> windows::core::Result<()> {
             confirmed: false,
             update_later: false,
             update_announced: false,
+            checking: None,
+            check_status: String::new(),
+            history: Vec::new(),
+            notes_scroll: 0,
         };
         // Already on screen and growing, so the first picture is visible.
         app.w = Spring::new(200.0);
@@ -1325,7 +1387,14 @@ fn run() -> windows::core::Result<()> {
         app.perf = log;
         // Keeps the registry in step with the setting, and fixes the path if the folder moved.
         app.apply_startup();
-        app.update_found = update::check_at_launch();
+        if app.cfg.auto_update {
+            app.update_found = update::check_at_launch();
+        }
+        // A failed install is reported even when no check runs or it cannot connect.
+        if let Some(why) = app.update_error.clone() {
+            app.check_status = why;
+            app.show_notice(Notice::Update, 10.0);
+        }
         // Emergency "remove all dimming" shortcut: Ctrl+Alt+Shift+D.
         let _ = RegisterHotKey(
             hwnd,

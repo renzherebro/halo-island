@@ -21,6 +21,8 @@ pub const SETTINGS: usize = 4;
 pub const TIME: usize = 5;
 /// Shown only when a newer version exists; not in the navigation bar.
 pub const UPDATE: usize = 6;
+/// Manual check and history, opened from Settings.
+pub const UPDATES: usize = 7;
 
 pub const THEMES: [(&str, [[f32; 3]; 2]); 8] = [
     ("Cyan & Violet", [[0.0, 200.0, 245.0], [139.0, 92.0, 246.0]]),
@@ -91,6 +93,7 @@ pub enum Hit {
     UpdateBadge,
     UpdateNow,
     UpdateLater,
+    CheckNow,
     Prev,
     Play,
     Next,
@@ -148,6 +151,9 @@ impl Light {
 pub struct View<'a> {
     /// A newer release the user has not postponed.
     pub update: Option<&'a Release>,
+    pub check_status: &'a str,
+    pub history: &'a [String],
+    pub notes_scroll: usize,
     /// State, bytes received and bytes expected.
     pub download: Option<(update::State, u64, u64)>,
     pub cfg: &'a Config,
@@ -190,14 +196,14 @@ fn nav_rect(slot: usize, count: usize) -> [f32; 4] {
     [left + slot as f32 * 36.0, 236.0, 36.0, 26.0]
 }
 
-pub const SETTING_COUNT: usize = 16;
+pub const SETTING_COUNT: usize = 19;
 fn setting_rect(i: usize) -> [f32; 4] {
-    let (col, row) = (i / 8, i % 8);
+    let (col, row) = (i / 10, i % 10);
     [
         24.0 + col as f32 * 250.0,
-        36.0 + row as f32 * 24.0,
+        31.0 + row as f32 * 20.0,
         242.0,
-        22.0,
+        19.0,
     ]
 }
 
@@ -270,6 +276,7 @@ pub fn controls(page: usize, c: &Config, displays: usize) -> Vec<(Hit, [f32; 4])
             (Hit::UpdateNow, [150.0, 196.0, 136.0, 30.0]),
             (Hit::UpdateLater, [298.0, 196.0, 92.0, 30.0]),
         ]),
+        UPDATES => list.push((Hit::CheckNow, [206.0, 198.0, 128.0, 28.0])),
         SETTINGS => list.extend((0..SETTING_COUNT).map(|i| (Hit::Setting(i), setting_rect(i)))),
         _ => {}
     }
@@ -557,6 +564,9 @@ pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32)
             );
         }
         Some(Notice::Update) => {
+            if v.update.is_none() {
+                c.text("Update was not installed", x, y, w, h, Font::Body, Align::Center, WHITE, a);
+            }
             if let Some(r) = v.update {
                 c.rect(x + 18.0, cy - 4.0, 8.0, 8.0, 4.0, c.theme[0], a);
                 let label = format!("Update {} available", r.version);
@@ -1337,6 +1347,9 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
         12 => ("PC statistics", on(c.show_stats)),
         13 => ("Software dimming", on(c.software_dimming)),
         14 => ("Panel size", PANEL_SIZES[c.panel_size].0.into()),
+        16 => ("Check for updates", "Check".into()),
+        17 => ("Automatic updates", on(c.auto_update)),
+        18 => ("Update history", "View".into()),
         _ => (
             "Reset settings",
             if v.reset_armed {
@@ -1350,7 +1363,7 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
 }
 
 fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
-    const NAMES: [&str; 7] = [
+    const NAMES: [&str; 8] = [
         "Music",
         "Focus",
         "Controls",
@@ -1358,6 +1371,7 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         "Settings",
         "Time & Date",
         "Update",
+        "Updates",
     ];
     c.text(
         NAMES[v.page],
@@ -1421,7 +1435,12 @@ fn update_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
     let installed = format!("You have {}", crate::update::CURRENT);
     c.text(&installed, x + 24.0, y + 60.0, 492.0, 18.0, Font::Small, Align::Left, GRAY, a);
     c.rect(x + 24.0, y + 82.0, 492.0, 106.0, 12.0, WHITE, 0.05 * a);
-    let mut lines = crate::update::note_lines(&r.notes, 78, 5);
+    let all = crate::update::note_lines(&r.notes, 78, 200);
+    if all.len() > 5 {
+        c.text("Scroll for more", x + 316.0, y + 60.0, 200.0, 18.0, Font::Small, Align::Right, GRAY, if v.download.is_none() { a } else { 0.0 });
+    }
+    let first = v.notes_scroll.min(all.len().saturating_sub(5));
+    let mut lines: Vec<String> = all.into_iter().skip(first).take(5).collect();
     if lines.is_empty() {
         lines.push("No release notes.".into());
     }
@@ -1457,7 +1476,7 @@ fn update_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
             primary = "";
         }
         Some((update::State::Failed(why), ..)) => {
-            c.text(why, x + 150.0, y + 60.0, 366.0, 18.0, Font::Small, Align::Right, WHITE, a);
+            c.text(update::explain(why), x + 150.0, y + 60.0, 366.0, 18.0, Font::Small, Align::Right, WHITE, a);
             primary = "Try Again";
         }
         None => {}
@@ -1468,6 +1487,20 @@ fn update_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
     }
     c.rect(x + 298.0, y + 196.0, 92.0, 30.0, 15.0, WHITE, later * a);
     c.text(secondary, x + 298.0, y + 196.0, 92.0, 30.0, Font::Body, Align::Center, WHITE, a);
+}
+
+fn updates_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
+    let installed = format!("You have {}", update::CURRENT);
+    c.text(&installed, x + 24.0, y + 34.0, 492.0, 20.0, Font::Body, Align::Left, WHITE, a);
+    c.text(v.check_status, x + 24.0, y + 54.0, 492.0, 20.0, Font::Small, Align::Left, c.theme[0], a);
+    c.rect(x + 24.0, y + 80.0, 492.0, 112.0, 12.0, WHITE, 0.05 * a);
+    for (i, line) in v.history.iter().enumerate() {
+        let ly = y + 86.0 + i as f32 * 20.0;
+        c.text(line, x + 36.0, ly, 468.0, 20.0, Font::Small, Align::Left, WHITE, a);
+    }
+    let lit = if v.hover == Some(Hit::CheckNow) { 1.0 } else { 0.85 };
+    c.gradient(x + 206.0, y + 198.0, 128.0, 28.0, lit * a);
+    c.text("Check now", x + 206.0, y + 198.0, 128.0, 28.0, Font::Body, Align::Center, WHITE, a);
 }
 
 /// Content of the expanded panel; `slide` is the page transition offset.
@@ -1487,7 +1520,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         WHITE,
         0.06 * a,
     );
-    if v.page != TIME && v.page != UPDATE {
+    if v.page != TIME && v.page != UPDATE && v.page != UPDATES {
         c.gradient(
             x + bar[0] + v.nav * 36.0 + 3.0,
             y + bar[1] + 2.0,
@@ -1516,6 +1549,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         FOCUS => focus_page(c, v, x, y, a),
         CONTROLS => controls_page(c, v, x, y, a),
         UPDATE => update_page(c, v, x, y, a),
+        UPDATES => updates_page(c, v, x, y, a),
         STATS => dashboard(c, st, x + 24.0, y + 36.0, a),
         SETTINGS => {
             for i in 0..SETTING_COUNT {

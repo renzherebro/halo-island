@@ -44,6 +44,8 @@ pub struct Config {
     pub goals: Vec<Goal>,
     /// Day the goal check marks belong to, as yyyymmdd.
     pub goals_day: u32,
+    /// Check for updates at startup. Checking by hand always works.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -68,6 +70,7 @@ impl Default for Config {
             panel_size: 2,
             goals: Vec::new(),
             goals_day: 0,
+            auto_update: true,
         }
     }
 }
