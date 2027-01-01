@@ -1,12 +1,10 @@
-
-<p align="center">
+ <p align="center">
   <img
     src="https://github.com/user-attachments/assets/02fe48ea-6b91-41a0-8768-f2e0b7965792"
     width="220"
     alt="Halo Island Logo"
   >
 </p>
-
 
 <h1 align="center">Halo Island</h1>
 
@@ -23,6 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%26%2011-blue?logo=windows&logoColor=white">
   <img src="https://img.shields.io/badge/Language-Rust-orange?logo=rust&logoColor=white">
+  <img src="https://img.shields.io/badge/License-GPL--3.0-blue?logo=gnu&logoColor=white">
 </p>
 
 <p align="center">
@@ -199,7 +198,9 @@ target\release\halo-island.exe
 
 ## 📄 License
 
-Halo Island is licensed under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for details.
+Halo Island is licensed under the **GNU General Public License v3.0**.
+
+See the [LICENSE](LICENSE) file for details.
 
 ---
 
