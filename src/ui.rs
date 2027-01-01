@@ -197,12 +197,12 @@ fn nav_rect(slot: usize, count: usize) -> [f32; 4] {
 
 pub const SETTING_COUNT: usize = 18;
 fn setting_rect(i: usize) -> [f32; 4] {
-    let (col, row) = (i / 10, i % 10);
+    let (col, row) = (i / 9, i % 9);
     [
         24.0 + col as f32 * 250.0,
-        31.0 + row as f32 * 20.0,
+        34.0 + row as f32 * 22.0,
         242.0,
-        19.0,
+        20.0,
     ]
 }
 
