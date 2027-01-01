@@ -52,7 +52,11 @@ Whether you're listening to music, keeping track of your focus sessions or adjus
 See Halo Island in action.
 
 <p align="center">
-  <img src="./assets/showcase.gif" width="100%" alt="Halo Island Showcase">
+  <img
+    src="./assets/Halo-Island-Showcase-Short.gif"
+    width="100%"
+    alt="Halo Island Showcase"
+  >
 </p>
 
 ---
