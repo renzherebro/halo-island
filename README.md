@@ -1,47 +1,95 @@
-# 🏝️ Halo Island
 
-### A little island. A better desktop experience.
+<p align="center">
+  <img
+    src="https://github.com/user-attachments/assets/02fe48ea-6b91-41a0-8768-f2e0b7965792"
+    width="220"
+    alt="Halo Island Logo"
+  >
+</p>
 
-**A smooth, modern Dynamic Island experience for Windows 10 & 11, built with Rust.**
 
-Bring a little more life to your Windows desktop with Halo Island. Access your music, focus timer, system controls and PC information through one compact, beautifully animated interface.
+<h1 align="center">Halo Island</h1>
 
-Halo Island stays hidden at the top of your screen until you need it. Simply move your cursor to the top centre to reveal it, then click to expand.
+<p align="center">
+  A little island. A better desktop experience.
+  <br>
+  <strong>Music. Focus. Controls. All in one place.</strong>
+</p>
 
-> 🚧 **Early Test Version** — Halo Island is still under development. You may encounter bugs or unfinished features. Feedback and bug reports are always welcome!
+<p align="center">
+  Halo Island brings a modern Dynamic Island experience to Windows 10 and 11. A sleek, floating interface that puts useful desktop features right at your fingertips, wrapped in smooth animations and a clean design.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%26%2011-blue?logo=windows&logoColor=white">
+  <img src="https://img.shields.io/badge/Language-Rust-orange?logo=rust&logoColor=white">
+</p>
+
+<p align="center">
+  <a href="https://github.com/renzherebro/halo-island/releases">Download</a>
+  ·
+  <a href="https://github.com/renzherebro/halo-island/issues">Support</a>
+  ·
+  <a href="https://github.com/renzherebro/halo-island">Source Code</a>
+</p>
+
+---
+
+## 🏝️ About
+
+Halo Island is a lightweight desktop application designed to make everyday Windows interactions feel a little more seamless.
+
+It stays hidden at the top of your screen until you need it. Simply move your cursor to the top centre to reveal the island, then click to expand and access its different features.
+
+Whether you're listening to music, keeping track of your focus sessions or adjusting system settings, everything is just a glance away.
+
+> 🚧 **Work in Progress:** Halo Island is still under development. You may encounter bugs or unfinished features. Feedback and bug reports are always welcome!
+
+---
+
+## 🎬 Showcase
+
+See Halo Island in action.
+
+
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/7d06ae0d-29d1-4204-af94-78ab4b9c72c9" alt="Halo Island Showcase">
+</p>
+
 
 ---
 
 ## 📸 Screenshots
 
-Take a closer look at Halo Island and its different interfaces.
+Take a closer look at Halo Island and explore its different interfaces.
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img width="100%" alt="Halo Island - Music Interface" src="https://github.com/user-attachments/assets/af8fa051-4335-4a0e-aeda-5c3ffe9153c4" />
+      <img width="100%" alt="Halo Island - Music Interface" src="https://github.com/user-attachments/assets/af8fa051-4335-4a0e-aeda-5c3ffe9153c4">
       <br>
       <sub>🎵 <b>Music</b></sub>
     </td>
     <td align="center" width="50%">
-      <img width="100%" alt="Halo Island - Focus Interface" src="https://github.com/user-attachments/assets/54bf615d-fa3e-4c2d-a454-3e77fc4e0f6f" />
+      <img width="100%" alt="Halo Island - Focus Interface" src="https://github.com/user-attachments/assets/54bf615d-fa3e-4c2d-a454-3e77fc4e0f6f">
       <br>
       <sub>🎯 <b>Focus</b></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img width="100%" alt="Halo Island - Controls Interface" src="https://github.com/user-attachments/assets/4666db45-57b3-4a16-b5ce-6e8062d29b3b" />
+      <img width="100%" alt="Halo Island - Controls Interface" src="https://github.com/user-attachments/assets/4666db45-57b3-4a16-b5ce-6e8062d29b3b">
       <br>
       <sub>🎛️ <b>Controls</b></sub>
     </td>
     <td align="center" width="50%">
-      <img width="100%" alt="Halo Island - Dynamic Island Preview" src="https://github.com/user-attachments/assets/444566a0-390c-4445-bc85-460973a736bf" />
+      <img width="100%" alt="Halo Island - Compact Interface" src="https://github.com/user-attachments/assets/444566a0-390c-4445-bc85-460973a736bf">
       <br>
       <sub>🏝️ <b>Dynamic Island</b></sub>
     </td>
   </tr>
 </table>
+
 ---
 
 ## ✨ Features
@@ -55,11 +103,13 @@ Everything you need, packed into one floating island.
 | 🎛️ **Controls** | Quick-access volume and brightness sliders, plus shortcuts like Lock and Screenshot. |
 | 📊 **PC Stats** | A quick overview of your computer's performance. |
 | 🕒 **Time & Date** | Keep track of the current time and date. |
-| ⚙️ **Settings** | Four panel sizes, customisation options and Windows startup integration. |
+| ⚙️ **Settings** | Four panel sizes, customization options and Windows startup integration. |
 
 ---
 
 ## 📥 Download & Install
+
+Getting started with Halo Island is simple.
 
 1. Visit the **[Releases](../../releases)** page.
 2. Download `halo-island.exe` from the latest release.
@@ -145,6 +195,12 @@ target\release\halo-island.exe
 
 ---
 
+## 📄 License
+
+Halo Island is licensed under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for details.
+
+---
+
 ## 💜 Credits
 
 The idea behind Halo Island was inspired by the Dynamic Island experience in **[Lite Wallpaper](https://github.com/HM-dev3/lite-wallpaper)** by HM-dev3.
@@ -154,7 +210,9 @@ Special thanks to the developers and projects that inspire better desktop experi
 ---
 
 <p align="center">
-  🏝️ <b>Halo Island</b><br>
-  <i>A little island. A better desktop experience.</i><br><br>
+  🏝️ <b>Halo Island</b>
+  <br>
+  <i>A little island. A better desktop experience.</i>
+  <br><br>
   ⭐ If you enjoy Halo Island, consider starring the repository!
 </p>
