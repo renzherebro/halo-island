@@ -97,7 +97,6 @@ struct App {
     /// A manual check in progress, and its outcome in words.
     checking: Option<update::CheckSlot>,
     check_status: String,
-    history: Vec<String>,
     notes_scroll: usize,
     hwnd: HWND,
     canvas: Canvas,
@@ -378,8 +377,6 @@ impl App {
         if !self.confirmed && now.duration_since(self.start) >= Duration::from_secs(3) {
             self.confirmed = true;
             install::started();
-            let t = self.live.stats.time;
-            self.history = update::history(&format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay));
         }
         if self.install_update() {
             return;
@@ -545,7 +542,7 @@ impl App {
             (
                 self.update.is_some(),
                 self.update_later,
-                (self.notes_scroll, &self.check_status, self.history.len(), self.cfg.auto_update, update::last_error()),
+                (self.notes_scroll, &self.check_status, self.cfg.auto_update, update::last_error()),
                 self.download.as_ref().map(|j| (j.state(), update::percent(j.received(), j.total)))
             ),
         );
@@ -661,7 +658,6 @@ impl App {
             page: self.page,
             update: self.update.as_ref().filter(|_| !self.update_later),
             check_status: &shown_status,
-            history: &self.history,
             notes_scroll: self.notes_scroll,
             download: self.download.as_ref().map(|j| (j.state(), j.received(), j.total)),
             nav: self.nav.x,
@@ -938,7 +934,6 @@ impl App {
                 return self.go(ui::UPDATES, true);
             }
             17 => c.auto_update = !c.auto_update,
-            18 => return self.go(ui::UPDATES, true),
             _ => {
                 if self.reset_armed.take().is_none() {
                     self.reset_armed = Some(Instant::now());
@@ -1375,7 +1370,6 @@ fn run() -> windows::core::Result<()> {
             update_announced: false,
             checking: None,
             check_status: String::new(),
-            history: Vec::new(),
             notes_scroll: 0,
         };
         // Already on screen and growing, so the first picture is visible.

@@ -21,7 +21,7 @@ pub const SETTINGS: usize = 4;
 pub const TIME: usize = 5;
 /// Shown only when a newer version exists; not in the navigation bar.
 pub const UPDATE: usize = 6;
-/// Manual check and history, opened from Settings.
+/// Manual update check, opened from Settings.
 pub const UPDATES: usize = 7;
 
 pub const THEMES: [(&str, [[f32; 3]; 2]); 8] = [
@@ -152,7 +152,6 @@ pub struct View<'a> {
     /// A newer release the user has not postponed.
     pub update: Option<&'a Release>,
     pub check_status: &'a str,
-    pub history: &'a [String],
     pub notes_scroll: usize,
     /// State, bytes received and bytes expected.
     pub download: Option<(update::State, u64, u64)>,
@@ -196,7 +195,7 @@ fn nav_rect(slot: usize, count: usize) -> [f32; 4] {
     [left + slot as f32 * 36.0, 236.0, 36.0, 26.0]
 }
 
-pub const SETTING_COUNT: usize = 19;
+pub const SETTING_COUNT: usize = 18;
 fn setting_rect(i: usize) -> [f32; 4] {
     let (col, row) = (i / 10, i % 10);
     [
@@ -1349,7 +1348,6 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
         14 => ("Panel size", PANEL_SIZES[c.panel_size].0.into()),
         16 => ("Check for updates", "Check".into()),
         17 => ("Automatic updates", on(c.auto_update)),
-        18 => ("Update history", "View".into()),
         _ => (
             "Reset settings",
             if v.reset_armed {
@@ -1493,11 +1491,6 @@ fn updates_page(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
     let installed = format!("You have {}", update::CURRENT);
     c.text(&installed, x + 24.0, y + 34.0, 492.0, 20.0, Font::Body, Align::Left, WHITE, a);
     c.text(v.check_status, x + 24.0, y + 54.0, 492.0, 20.0, Font::Small, Align::Left, c.theme[0], a);
-    c.rect(x + 24.0, y + 80.0, 492.0, 112.0, 12.0, WHITE, 0.05 * a);
-    for (i, line) in v.history.iter().enumerate() {
-        let ly = y + 86.0 + i as f32 * 20.0;
-        c.text(line, x + 36.0, ly, 468.0, 20.0, Font::Small, Align::Left, WHITE, a);
-    }
     let lit = if v.hover == Some(Hit::CheckNow) { 1.0 } else { 0.85 };
     c.gradient(x + 206.0, y + 198.0, 128.0, 28.0, lit * a);
     c.text("Check now", x + 206.0, y + 198.0, 128.0, 28.0, Font::Body, Align::Center, WHITE, a);

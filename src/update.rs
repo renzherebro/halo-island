@@ -410,25 +410,6 @@ pub fn explain(why: &str) -> &str {
     }
 }
 
-/// history.txt with this version added, or None when it is already the latest entry.
-fn with_version(text: &str, version: &str, date: &str) -> Option<String> {
-    let latest = text.lines().last().and_then(|l| l.split('\t').next());
-    (latest != Some(version)).then(|| format!("{}{version}\t{date}\n", text))
-}
-
-/// Records the running version once it is known to work, and returns the newest entries first.
-pub fn history(date: &str) -> Vec<String> {
-    let Some(path) = crate::settings::folder().map(|f| f.join("history.txt")) else {
-        return Vec::new();
-    };
-    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    if let Some(longer) = with_version(&text, CURRENT, date) {
-        text = longer;
-        let _ = std::fs::write(&path, &text);
-    }
-    text.lines().rev().take(5).map(|l| l.replace('\t', "   installed ")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,10 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn history_adds_each_new_version_once() {
-        let one = with_version("", "0.8.0", "2027-01-02").unwrap();
-        assert!(with_version(&one, "0.8.0", "2027-01-03").is_none());
-        assert_eq!(with_version(&one, "0.9.0", "2027-02-01").unwrap().lines().count(), 2);
+    fn errors_read_plainly() {
         assert_eq!(explain("could not connect: x"), "No internet, or GitHub could not be reached.");
         assert_eq!(explain("Cannot write to the app's folder."), "Cannot write to the app's folder.");
     }
