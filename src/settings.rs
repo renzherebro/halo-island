@@ -46,6 +46,10 @@ pub struct Config {
     pub goals_day: u32,
     /// Check for updates at startup. Checking by hand always works.
     pub auto_update: bool,
+    pub launcher_pins: Vec<String>,
+    pub launcher_recent: Vec<String>,
+    /// Index into launcher::SHORTCUTS; 0 is off.
+    pub launcher_hotkey: u8,
     pub notify_on: bool,
     pub notify_secs: u32,
     pub notify_history: bool,
@@ -76,6 +80,9 @@ impl Default for Config {
             goals: Vec::new(),
             goals_day: 0,
             auto_update: true,
+            launcher_pins: Vec::new(),
+            launcher_recent: Vec::new(),
+            launcher_hotkey: 0,
             notify_on: true,
             notify_secs: 6,
             notify_history: true,

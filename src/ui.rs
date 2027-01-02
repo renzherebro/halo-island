@@ -25,6 +25,7 @@ pub const UPDATE: usize = 6;
 pub const UPDATES: usize = 7;
 pub const NOTIFY: usize = 8;
 pub const NOTIFY_SET: usize = 9;
+pub const LAUNCHER: usize = 10;
 
 pub const THEMES: [(&str, [[f32; 3]; 2]); 8] = [
     ("Cyan & Violet", [[0.0, 200.0, 245.0], [139.0, 92.0, 246.0]]),
@@ -99,6 +100,10 @@ pub enum Hit {
     Note(u8),
     NotifySet(u8),
     NotifyApp(u8),
+    App(u8),
+    Pin(u8),
+    ClearRecent,
+    Shortcut,
     Prev,
     Play,
     Next,
@@ -155,6 +160,7 @@ impl Light {
 }
 
 pub struct View<'a> {
+    pub launcher: &'a crate::launcher::Launcher,
     pub notes: &'a crate::notify_ui::Center,
     /// A newer release the user has not postponed.
     pub update: Option<&'a Release>,
@@ -191,7 +197,7 @@ pub struct View<'a> {
 }
 
 pub fn pages(c: &Config) -> Vec<usize> {
-    [MUSIC, FOCUS, CONTROLS, STATS, SETTINGS]
+    [MUSIC, FOCUS, CONTROLS, STATS, LAUNCHER, SETTINGS]
         .into_iter()
         .filter(|&p| p != STATS || c.show_stats)
         .collect()
@@ -283,6 +289,7 @@ pub fn controls(page: usize, c: &Config, displays: usize) -> Vec<(Hit, [f32; 4])
             (Hit::UpdateLater, [298.0, 196.0, 92.0, 30.0]),
         ]),
         UPDATES => list.push((Hit::CheckNow, [206.0, 198.0, 128.0, 28.0])),
+        LAUNCHER => list.extend(crate::launcher_ui::controls()),
         NOTIFY => list.extend(crate::notify_ui::panel_controls()),
         NOTIFY_SET => list.extend(crate::notify_ui::option_controls(c)),
         SETTINGS => list.extend((0..SETTING_COUNT).map(|i| (Hit::Setting(i), setting_rect(i)))),
@@ -408,6 +415,15 @@ fn skip_icon(c: &mut Canvas, x: f32, y: f32, forward: bool, a: f32) {
 
 fn page_icon(c: &mut Canvas, page: usize, x: f32, y: f32, ink: Rgb, a: f32) {
     match page {
+        LAUNCHER => {
+            // Magnifying glass: an eight-sided lens and a handle.
+            let p = [(-6.0, -3.0), (-3.5, -5.5), (0.0, -5.5), (2.5, -3.0), (2.5, 0.5), (0.0, 3.0), (-3.5, 3.0), (-6.0, 0.5)];
+            for i in 0..8 {
+                let (a0, a1) = (p[i], p[(i + 1) % 8]);
+                c.line(x + a0.0, y + a0.1, x + a1.0, y + a1.1, 1.5, ink, a);
+            }
+            c.line(x + 1.5, y + 2.0, x + 6.0, y + 6.5, 2.0, ink, a);
+        }
         MUSIC => {
             c.rect(x - 6.0, y + 1.0, 6.0, 5.0, 2.5, ink, a);
             c.line(x - 0.8, y + 3.0, x - 0.8, y - 6.0, 1.5, ink, a);
@@ -1373,7 +1389,7 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
 }
 
 fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
-    const NAMES: [&str; 10] = [
+    const NAMES: [&str; 11] = [
         "Music",
         "Focus",
         "Controls",
@@ -1384,6 +1400,7 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         "Updates",
         "Notifications",
         "Smart Notifications",
+        "Quick Launcher",
     ];
     c.text(
         NAMES[v.page],
@@ -1527,7 +1544,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         WHITE,
         0.06 * a,
     );
-    if v.page != TIME && v.page != UPDATE && v.page != UPDATES && v.page < NOTIFY {
+    if v.page != TIME && v.page != UPDATE && v.page != UPDATES && v.page != NOTIFY && v.page != NOTIFY_SET {
         c.gradient(
             x + bar[0] + v.nav * 36.0 + 3.0,
             y + bar[1] + 2.0,
@@ -1557,6 +1574,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         CONTROLS => controls_page(c, v, x, y, a),
         UPDATE => update_page(c, v, x, y, a),
         UPDATES => updates_page(c, v, x, y, a),
+        LAUNCHER => crate::launcher_ui::page(c, v.launcher, v.cfg, v.hover, x, y, a),
         NOTIFY => crate::notify_ui::panel(c, v.notes, v.hover, x, y, a),
         NOTIFY_SET => crate::notify_ui::options(c, v.notes, v.cfg, v.hover, x, y, a),
         STATS => dashboard(c, st, x + 24.0, y + 36.0, a),

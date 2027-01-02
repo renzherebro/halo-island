@@ -11,6 +11,8 @@ mod focus;
 mod gpu;
 mod install;
 mod media;
+mod launcher;
+mod launcher_ui;
 mod monitors;
 mod notify;
 mod notify_ui;
@@ -45,6 +47,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const HOTKEY_UNDIM: i32 = 1;
+const HOTKEY_LAUNCHER: i32 = 2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -155,6 +158,8 @@ struct App {
     signature: String,
     watcher: notify::Watcher,
     notes: notify_ui::Center,
+    launcher: launcher::Launcher,
+    launcher_focus: bool,
 }
 
 impl App {
@@ -478,6 +483,8 @@ impl App {
             return;
         }
 
+        self.sync_launcher_focus();
+
         // Pointer logic.
         let (mx, my) = self.cursor();
         let (ix, iy, iw, ih) = self.island();
@@ -623,6 +630,13 @@ impl App {
             ),
         );
         let signature = format!("{signature} {:?}", self.notes.stamp());
+        let signature = format!(
+            "{signature} {:?} {:?} {:?} {}",
+            self.launcher.stamp(),
+            self.cfg.launcher_pins,
+            self.cfg.launcher_recent,
+            self.cfg.launcher_hotkey
+        );
         if animating || signature != self.signature {
             self.signature = signature;
             self.render();
@@ -719,6 +733,7 @@ impl App {
             s => s.into(),
         };
         let v = ui::View {
+            launcher: &self.launcher,
             notes: &self.notes,
             cfg: &self.cfg,
             stats: &self.live.stats,
@@ -922,7 +937,103 @@ impl App {
         }
     }
 
+    /// The island takes the keyboard only while the launcher is showing.
+    fn sync_launcher_focus(&mut self) {
+        let want = self.mode == Mode::Open && self.page == ui::LAUNCHER;
+        if want == self.launcher_focus {
+            return;
+        }
+        self.launcher_focus = want;
+        self.launcher.reset();
+        unsafe {
+            let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+            if want {
+                self.launcher.refresh();
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(self.hwnd);
+            } else {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as i32);
+            }
+        }
+    }
+
+    fn run_app(&mut self, index: usize) {
+        let Some(app) = self.launcher.results(&self.cfg).into_iter().nth(index) else {
+            return;
+        };
+        if !launcher::launch(&app.path) {
+            self.launcher.message = "Could not open that app".into();
+            return;
+        }
+        let recent = &mut self.cfg.launcher_recent;
+        recent.retain(|p| p != &app.path);
+        recent.insert(0, app.path);
+        recent.truncate(8);
+        self.changed_settings();
+        self.close();
+    }
+
+    fn key(&mut self, vk: u32) {
+        if !self.launcher_focus {
+            return;
+        }
+        if vk == 0x26 || vk == 0x28 {
+            let count = self.launcher.results(&self.cfg).len();
+            self.launcher.step(vk == 0x28, count);
+        }
+    }
+
+    fn register_launcher_hotkey(&mut self) {
+        unsafe {
+            let _ = UnregisterHotKey(self.hwnd, HOTKEY_LAUNCHER);
+            let (mods, key) = match self.cfg.launcher_hotkey {
+                1 => (MOD_CONTROL | MOD_ALT, 0x20),
+                2 => (MOD_CONTROL | MOD_SHIFT, 0x20),
+                3 => (MOD_ALT | MOD_SHIFT, 'A' as u32),
+                _ => return,
+            };
+            if RegisterHotKey(self.hwnd, HOTKEY_LAUNCHER, mods | MOD_NOREPEAT, key).is_err() {
+                self.launcher.message = "Shortcut already in use".into();
+            }
+        }
+    }
+
+    fn hotkey_launcher(&mut self) {
+        if self.hidden_for_fullscreen {
+            return;
+        }
+        if self.mode == Mode::Open && self.page == ui::LAUNCHER {
+            self.close();
+            return;
+        }
+        if self.mode != Mode::Open {
+            self.open();
+        }
+        self.go(ui::LAUNCHER, true);
+    }
+
     fn typed(&mut self, unit: u16) {
+        if self.launcher_focus {
+            match unit {
+                13 => self.run_app(self.launcher.selected),
+                27 => self.close(),
+                8 => {
+                    self.launcher.query.pop();
+                }
+                0..=31 => return,
+                0xD800..=0xDFFF => return,
+                _ if self.launcher.query.chars().count() < 40 => {
+                    self.launcher.query.push_str(&String::from_utf16_lossy(&[unit]));
+                }
+                _ => return,
+            }
+            if unit != 13 {
+                self.launcher.selected = 0;
+                self.launcher.message.clear();
+            }
+            return;
+        }
         if self.editing.is_none() {
             return;
         }
@@ -1129,6 +1240,32 @@ impl App {
             Hit::Studio => self.go(ui::SETTINGS, true),
             Hit::Nav(p) => self.go(p, p > self.page),
             Hit::CheckNow => self.check_for_updates(),
+            Hit::App(i) => self.run_app(self.launcher.first() + i as usize),
+            Hit::Pin(i) => {
+                let index = self.launcher.first() + i as usize;
+                if let Some(app) = self.launcher.results(&self.cfg).into_iter().nth(index) {
+                    let pins = &mut self.cfg.launcher_pins;
+                    match pins.iter().position(|p| p == &app.path) {
+                        Some(at) => {
+                            pins.remove(at);
+                        }
+                        None if pins.len() < 12 => pins.push(app.path),
+                        None => self.launcher.message = "12 favourites at most".into(),
+                    }
+                    self.changed_settings();
+                }
+            }
+            Hit::ClearRecent => {
+                self.cfg.launcher_recent.clear();
+                self.launcher.selected = 0;
+                self.changed_settings();
+            }
+            Hit::Shortcut => {
+                self.cfg.launcher_hotkey = (self.cfg.launcher_hotkey + 1) % 4;
+                self.launcher.message.clear();
+                self.register_launcher_hotkey();
+                self.changed_settings();
+            }
             Hit::Note(b) => self.note_press(b),
             Hit::NotifySet(0) => {
                 self.cfg.notify_on = !self.cfg.notify_on;
@@ -1217,6 +1354,10 @@ impl App {
             let lines = self.update.as_ref().map_or(0, |r| update::note_lines(&r.notes, 78, 200).len());
             let max = lines.saturating_sub(5) as i32;
             self.notes_scroll = (self.notes_scroll as i32 - notches).clamp(0, max) as usize;
+            return;
+        }
+        if self.mode == Mode::Open && self.page == ui::LAUNCHER {
+            self.key(if notches > 0 { 0x26 } else { 0x28 });
             return;
         }
         if self.mode == Mode::Open && self.page == ui::NOTIFY {
@@ -1343,6 +1484,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MOUSEWHEEL => with_app(|a| a.wheel((wp.0 >> 16) as u16 as i16 as i32)),
         WM_CHAR => with_app(|a| a.typed(wp.0 as u16)),
         WM_KILLFOCUS => with_app(App::commit_goal),
+        WM_KEYDOWN => with_app(|a| a.key(wp.0 as u32)),
+        WM_HOTKEY if wp.0 as i32 == HOTKEY_LAUNCHER => with_app(App::hotkey_launcher),
         WM_HOTKEY if wp.0 as i32 == HOTKEY_UNDIM => with_app(App::undim),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(App::displays_changed),
@@ -1475,6 +1618,8 @@ fn run() -> windows::core::Result<()> {
             signature: String::new(),
             watcher: notify::Watcher::start(),
             notes: Default::default(),
+            launcher: Default::default(),
+            launcher_focus: false,
             update_found: Default::default(),
             update: None,
             download: None,
@@ -1510,6 +1655,7 @@ fn run() -> windows::core::Result<()> {
             MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
             'D' as u32,
         );
+        app.register_launcher_hotkey();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         SetTimer(hwnd, 1, 15, None);
