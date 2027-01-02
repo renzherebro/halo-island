@@ -12,6 +12,8 @@ mod gpu;
 mod install;
 mod media;
 mod monitors;
+mod notify;
+mod notify_ui;
 mod perf;
 mod sampler;
 mod select;
@@ -151,6 +153,8 @@ struct App {
     perf: perf::Log,
     marked: (bool, bool, bool),
     signature: String,
+    watcher: notify::Watcher,
+    notes: notify_ui::Center,
 }
 
 impl App {
@@ -250,7 +254,72 @@ impl App {
         self.set_volume = Some((level, Instant::now()));
     }
 
+    fn poll_notifications(&mut self) {
+        self.watcher.enabled.store(self.cfg.notify_on, Ordering::Relaxed);
+        let (new, status) = match self.watcher.inbox.lock() {
+            Ok(mut i) => (std::mem::take(&mut i.items), i.status),
+            Err(_) => return,
+        };
+        self.notes.status = if self.cfg.notify_on { status } else { "Turned off" };
+        for item in new {
+            let known = self.cfg.notify_apps.iter().find(|a| a.0 == item.app).map(|a| a.1);
+            if known.is_none() {
+                self.cfg.notify_apps.insert(0, (item.app.clone(), true));
+                self.cfg.notify_apps.truncate(30);
+                self.changed_settings();
+            }
+            if self.cfg.notify_on && known != Some(false) {
+                self.notes.add(item);
+            }
+        }
+        // One popup at a time; the rest wait their turn.
+        if !matches!(self.notice, Some((Notice::Message, _))) {
+            self.notes.popup = None;
+            if self.mode == Mode::Open {
+                self.notes.queue.clear(); // already listed in the panel
+            } else if self.notice.is_none() {
+                if let Some(item) = self.notes.queue.pop_front() {
+                    self.notes.popup = Some((item, Instant::now()));
+                    self.show_notice(Notice::Message, self.cfg.notify_secs as f32);
+                }
+            }
+        }
+        if !self.cfg.notify_history && self.mode != Mode::Open && self.notes.popup.is_none() && self.notes.queue.is_empty() {
+            self.notes.items.clear();
+            self.notes.index = 0;
+        }
+    }
+
+    fn note_press(&mut self, button: u8) {
+        let n = self.notes.items.len();
+        match button {
+            0 => self.notes.index = self.notes.index.saturating_sub(1),
+            1 => self.notes.index = (self.notes.index + 1).min(n.saturating_sub(1)),
+            2 => {
+                if let Some(item) = self.notes.items.get(self.notes.index).filter(|i| !i.aumid.is_empty()) {
+                    // Opens the sending app; Windows does not let others trigger the toast itself.
+                    let target = windows::core::HSTRING::from(format!("shell:AppsFolder\\{}", item.aumid));
+                    self.open_url(PCWSTR(target.as_ptr()));
+                }
+            }
+            3 if n > 0 => {
+                let item = self.notes.items.remove(self.notes.index);
+                self.watcher.remove(item.id);
+                self.notes.index = self.notes.index.min(n.saturating_sub(2));
+            }
+            4 => {
+                // Clears the island's list only, not the Windows Action Center.
+                self.notes.items.clear();
+                self.notes.queue.clear();
+                self.notes.index = 0;
+            }
+            _ => {}
+        }
+        self.notes.rev += 1;
+    }
+
     fn poll(&mut self) {
+        self.poll_notifications();
         let now = Instant::now();
         let playing = self.media.playing();
         self.apps = playing.apps;
@@ -414,6 +483,12 @@ impl App {
         let (ix, iy, iw, ih) = self.island();
         let radius = (ih / 2.0).min(28.0);
         let over = sdf(mx, my, ix, iy.max(0.0), iw, ih + iy.min(0.0), radius) <= 0.0;
+        // The popup stays while the pointer is on it.
+        if over {
+            if let Some((Notice::Message, until)) = self.notice.as_mut() {
+                *until = now + Duration::from_secs(1);
+            }
+        }
         let near = (mx - CANVAS_W / 2.0).abs() <= 90.0 && (0.0..=9.0).contains(&my);
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
         let pressed = down && !self.was_down;
@@ -472,6 +547,7 @@ impl App {
 
         let (tw, th, ty) = match self.mode {
             Mode::Open => (ui::OPEN_W * self.zoom(), ui::OPEN_H * self.zoom(), 8.0),
+            Mode::Peek | Mode::Hidden if matches!(self.notice, Some((Notice::Message, _))) => (360.0, 52.0, 8.0),
             Mode::Peek => (340.0, 44.0, 8.0),
             Mode::Hidden if self.notice.is_some() => (320.0, 44.0, 8.0),
             // A running focus timer keeps a small indicator on screen.
@@ -546,6 +622,7 @@ impl App {
                 self.download.as_ref().map(|j| (j.state(), update::percent(j.received(), j.total)))
             ),
         );
+        let signature = format!("{signature} {:?}", self.notes.stamp());
         if animating || signature != self.signature {
             self.signature = signature;
             self.render();
@@ -642,6 +719,7 @@ impl App {
             s => s.into(),
         };
         let v = ui::View {
+            notes: &self.notes,
             cfg: &self.cfg,
             stats: &self.live.stats,
             focus: &self.focus,
@@ -771,7 +849,7 @@ impl App {
         }
         self.commit_goal();
         self.page = page;
-        if page != ui::TIME && page != ui::UPDATE && page != ui::UPDATES {
+        if page != ui::TIME && page != ui::UPDATE && page != ui::UPDATES && page < ui::NOTIFY {
             self.chosen_page = Some(page);
         }
         self.slide = Spring::new(if from_right { 60.0 } else { -60.0 });
@@ -934,6 +1012,8 @@ impl App {
                 return self.go(ui::UPDATES, true);
             }
             17 => c.auto_update = !c.auto_update,
+            18 => return self.go(ui::NOTIFY_SET, true),
+            19 => return self.go(ui::NOTIFY, true),
             _ => {
                 if self.reset_armed.take().is_none() {
                     self.reset_armed = Some(Instant::now());
@@ -975,7 +1055,13 @@ impl App {
         if self.mode != Mode::Open {
             // Clicking the update popup goes straight to the details.
             let update = matches!(self.notice, Some((Notice::Update, _)));
+            let message = matches!(self.notice, Some((Notice::Message, _)));
             self.open();
+            if message {
+                let id = self.notes.popup.as_ref().map(|p| p.0.id);
+                self.notes.index = self.notes.items.iter().position(|i| Some(i.id) == id).unwrap_or(0);
+                self.page = ui::NOTIFY;
+            }
             if update {
                 // With no release to show, this is a failed install: show why.
                 self.page = if self.update.is_some() { ui::UPDATE } else { ui::UPDATES };
@@ -1043,6 +1129,28 @@ impl App {
             Hit::Studio => self.go(ui::SETTINGS, true),
             Hit::Nav(p) => self.go(p, p > self.page),
             Hit::CheckNow => self.check_for_updates(),
+            Hit::Note(b) => self.note_press(b),
+            Hit::NotifySet(0) => {
+                self.cfg.notify_on = !self.cfg.notify_on;
+                self.changed_settings();
+            }
+            Hit::NotifySet(1) => {
+                let s = notify_ui::SECONDS;
+                let next = s.iter().position(|&v| v == self.cfg.notify_secs).map_or(1, |i| (i + 1) % s.len());
+                self.cfg.notify_secs = s[next];
+                self.changed_settings();
+            }
+            Hit::NotifySet(2) => {
+                self.cfg.notify_history = !self.cfg.notify_history;
+                self.changed_settings();
+            }
+            Hit::NotifySet(_) => self.go(ui::NOTIFY, true),
+            Hit::NotifyApp(i) => {
+                if let Some(app) = self.cfg.notify_apps.get_mut(i as usize) {
+                    app.1 = !app.1;
+                    self.changed_settings();
+                }
+            }
             Hit::UpdateBadge => {
                 if self.update.is_some() && !self.update_later {
                     self.go(ui::UPDATE, true);
@@ -1109,6 +1217,10 @@ impl App {
             let lines = self.update.as_ref().map_or(0, |r| update::note_lines(&r.notes, 78, 200).len());
             let max = lines.saturating_sub(5) as i32;
             self.notes_scroll = (self.notes_scroll as i32 - notches).clamp(0, max) as usize;
+            return;
+        }
+        if self.mode == Mode::Open && self.page == ui::NOTIFY {
+            self.note_press(if notches > 0 { 0 } else { 1 });
             return;
         }
         let d = notches.signum();
@@ -1361,6 +1473,8 @@ fn run() -> windows::core::Result<()> {
             perf: Default::default(),
             marked: (false, false, false),
             signature: String::new(),
+            watcher: notify::Watcher::start(),
+            notes: Default::default(),
             update_found: Default::default(),
             update: None,
             download: None,

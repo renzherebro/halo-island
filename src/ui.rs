@@ -23,6 +23,8 @@ pub const TIME: usize = 5;
 pub const UPDATE: usize = 6;
 /// Manual update check, opened from Settings.
 pub const UPDATES: usize = 7;
+pub const NOTIFY: usize = 8;
+pub const NOTIFY_SET: usize = 9;
 
 pub const THEMES: [(&str, [[f32; 3]; 2]); 8] = [
     ("Cyan & Violet", [[0.0, 200.0, 245.0], [139.0, 92.0, 246.0]]),
@@ -94,6 +96,9 @@ pub enum Hit {
     UpdateNow,
     UpdateLater,
     CheckNow,
+    Note(u8),
+    NotifySet(u8),
+    NotifyApp(u8),
     Prev,
     Play,
     Next,
@@ -128,6 +133,7 @@ pub enum Notice {
     FocusDone,
     Track,
     Update,
+    Message,
 }
 
 /// What the brightness slider is able to do on the chosen display.
@@ -149,6 +155,7 @@ impl Light {
 }
 
 pub struct View<'a> {
+    pub notes: &'a crate::notify_ui::Center,
     /// A newer release the user has not postponed.
     pub update: Option<&'a Release>,
     pub check_status: &'a str,
@@ -195,14 +202,14 @@ fn nav_rect(slot: usize, count: usize) -> [f32; 4] {
     [left + slot as f32 * 36.0, 236.0, 36.0, 26.0]
 }
 
-pub const SETTING_COUNT: usize = 18;
+pub const SETTING_COUNT: usize = 20;
 fn setting_rect(i: usize) -> [f32; 4] {
-    let (col, row) = (i / 9, i % 9);
+    let (col, row) = (i / 10, i % 10);
     [
         24.0 + col as f32 * 250.0,
-        34.0 + row as f32 * 22.0,
+        34.0 + row as f32 * 20.0,
         242.0,
-        20.0,
+        19.0,
     ]
 }
 
@@ -276,6 +283,8 @@ pub fn controls(page: usize, c: &Config, displays: usize) -> Vec<(Hit, [f32; 4])
             (Hit::UpdateLater, [298.0, 196.0, 92.0, 30.0]),
         ]),
         UPDATES => list.push((Hit::CheckNow, [206.0, 198.0, 128.0, 28.0])),
+        NOTIFY => list.extend(crate::notify_ui::panel_controls()),
+        NOTIFY_SET => list.extend(crate::notify_ui::option_controls(c)),
         SETTINGS => list.extend((0..SETTING_COUNT).map(|i| (Hit::Setting(i), setting_rect(i)))),
         _ => {}
     }
@@ -527,6 +536,7 @@ pub fn compact(c: &mut Canvas, v: &View, x: f32, y: f32, w: f32, h: f32, a: f32)
         );
     };
     match v.notice {
+        Some(Notice::Message) => crate::notify_ui::popup(c, v.notes, x, y, w, h, a),
         Some(Notice::Volume) => {
             if let Some((l, muted)) = v.volume {
                 speaker(c, x + 24.0, cy, muted, l, WHITE, a);
@@ -1296,6 +1306,8 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
     let on = |b: bool| if b { "On" } else { "Off" }.to_string();
     let pick = |names: &[&str], i: u8| names[(i as usize).min(names.len() - 1)].to_string();
     match i {
+        18 => ("Smart notifications", "Set up".into()),
+        19 => ("Recent notifications", "View".into()),
         0 => (
             "Theme",
             THEMES.get(c.theme).map_or("Custom", |t| t.0).into(),
@@ -1361,7 +1373,7 @@ fn setting(v: &View, i: usize) -> (&'static str, String) {
 }
 
 fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 10] = [
         "Music",
         "Focus",
         "Controls",
@@ -1370,6 +1382,8 @@ fn header(c: &mut Canvas, v: &View, x: f32, y: f32, a: f32) {
         "Time & Date",
         "Update",
         "Updates",
+        "Notifications",
+        "Smart Notifications",
     ];
     c.text(
         NAMES[v.page],
@@ -1513,7 +1527,7 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         WHITE,
         0.06 * a,
     );
-    if v.page != TIME && v.page != UPDATE && v.page != UPDATES {
+    if v.page != TIME && v.page != UPDATE && v.page != UPDATES && v.page < NOTIFY {
         c.gradient(
             x + bar[0] + v.nav * 36.0 + 3.0,
             y + bar[1] + 2.0,
@@ -1543,6 +1557,8 @@ pub fn expanded(c: &mut Canvas, v: &View, x: f32, y: f32, slide: f32, a: f32) {
         CONTROLS => controls_page(c, v, x, y, a),
         UPDATE => update_page(c, v, x, y, a),
         UPDATES => updates_page(c, v, x, y, a),
+        NOTIFY => crate::notify_ui::panel(c, v.notes, v.hover, x, y, a),
+        NOTIFY_SET => crate::notify_ui::options(c, v.notes, v.cfg, v.hover, x, y, a),
         STATS => dashboard(c, st, x + 24.0, y + 36.0, a),
         SETTINGS => {
             for i in 0..SETTING_COUNT {

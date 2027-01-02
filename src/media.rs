@@ -276,7 +276,12 @@ fn artwork(
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
 ) -> windows::core::Result<Vec<u8>> {
     let stream = props.Thumbnail()?.OpenReadAsync()?.get()?;
-    let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
+    square(&stream)
+}
+
+/// Any image stream as an ART-sized premultiplied BGRA square.
+pub fn square(stream: &windows::Storage::Streams::IRandomAccessStreamWithContentType) -> windows::core::Result<Vec<u8>> {
+    let decoder = BitmapDecoder::CreateAsync(stream)?.get()?;
     let (w, h) = (decoder.PixelWidth()?.max(1), decoder.PixelHeight()?.max(1));
     // Scale so the short side fills the square, then crop the centre.
     let scale = ART as f64 / w.min(h) as f64;

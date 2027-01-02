@@ -46,6 +46,11 @@ pub struct Config {
     pub goals_day: u32,
     /// Check for updates at startup. Checking by hand always works.
     pub auto_update: bool,
+    pub notify_on: bool,
+    pub notify_secs: u32,
+    pub notify_history: bool,
+    /// Applications seen so far and whether they may pop up.
+    pub notify_apps: Vec<(String, bool)>,
 }
 
 impl Default for Config {
@@ -71,6 +76,10 @@ impl Default for Config {
             goals: Vec::new(),
             goals_day: 0,
             auto_update: true,
+            notify_on: true,
+            notify_secs: 6,
+            notify_history: true,
+            notify_apps: Vec::new(),
         }
     }
 }
